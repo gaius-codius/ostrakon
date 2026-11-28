@@ -550,6 +550,23 @@ describe('ostrakon jot -', () => {
     expect(notes().map(saved => saved.note.text)).toEqual(['\uFEFFa\r\nb'])
   })
 
+  test('drops a trailing CR, so the note reads back as saved and the hub takes it', async () => {
+    for (const [input, text] of [
+      ['foo\r', 'foo'],
+      ['foo\r\r\n', 'foo'],
+      ['a\r\n\r', 'a\r\n'],
+    ] as const) {
+      const hub = openHub(temp())
+      const serve = handler(hub, { token: 't' })
+      const fetch: JotDeps['fetch'] = (url, init) => serve(new Request(url, init))
+      const { deps, notes } = setup({}, { OSTRAKON_HUB_URL: 'https://hub', OSTRAKON_HUB_TOKEN: 't' }, fetch)
+      expect(await jot(['-'], piped(deps, input))).toEqual({ out: ['Saved.'], err: [], code: 0 })
+      const [saved] = notes()
+      expect(saved?.note.text).toBe(text)
+      expect(hub.changes(0).notes.map(note => note.text)).toEqual([text])
+    }
+  })
+
   test("says it couldn't read stdin rather than throwing", async () => {
     const { deps } = setup()
     const broken = new ReadableStream<Uint8Array>({
@@ -676,13 +693,21 @@ describe('ostrakon jot -', () => {
 })
 
 // bin/jot-selection with only the tools it needs on PATH, and stand-ins for the selection tools and
-// the notifier: each stand-in logs its name and prints the file `selection`, exiting 1 when that's
-// empty (as wl-paste does); the notifier prints its title and body.
+// the notifier: each stand-in logs its name and prints the file `selection`, exiting 1 with "No
+// selection" when that's empty (as wl-paste does), or prints it and then fails as `fails` says. The
+// notifier prints its title and body, and refuses an option it doesn't know, as notify-send does.
 describe('ostrakon jot --selection', () => {
-  const NEEDED = ['bash', 'bun', 'dirname', 'readlink', 'grep', 'uname', 'mktemp', 'rm', 'cat']
+  const NEEDED = ['bash', 'bun', 'dirname', 'readlink', 'grep', 'uname', 'mktemp', 'rm', 'cat', 'head', 'wc']
+  const NOTIFY = `#!/bin/sh
+[ "$1" = -a ] && shift 2
+if [ "$1" = -- ]; then shift
+else for arg in "$@"; do case $arg in -*) echo "Unknown option $arg" >&2; exit 1 ;; esac; done; fi
+printf '%s\\n' "$@"
+`
   type Options = {
     tools: string[]
     selected?: string | Uint8Array
+    fails?: { code: number; message: string }
     wayland?: boolean
     darwin?: boolean
     notifier?: boolean
@@ -699,10 +724,12 @@ describe('ostrakon jot --selection', () => {
       const found = Bun.which(name)
       if (found !== null && !(opts.darwin && name === 'uname')) symlinkSync(found, join(bin, name))
     }
-    for (const tool of opts.tools)
-      writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> "${log}"\n[ -s "${selection}" ] || exit 1\ncat "${selection}"\n`, { mode: 0o755 })
+    const ending = opts.fails
+      ? `cat "${selection}"\necho "${opts.fails.message}" >&2\nexit ${opts.fails.code}\n`
+      : `[ -s "${selection}" ] || { echo "No selection" >&2; exit 1; }\ncat "${selection}"\n`
+    for (const tool of opts.tools) writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> "${log}"\n${ending}`, { mode: 0o755 })
     if (opts.darwin) writeFileSync(join(bin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 })
-    if (opts.notifier !== false) writeFileSync(join(bin, 'notify-send'), '#!/bin/sh\nshift 2\nprintf \'%s\\n\' "$@"\n', { mode: 0o755 })
+    if (opts.notifier !== false) writeFileSync(join(bin, 'notify-send'), NOTIFY, { mode: 0o755 })
     const dir = join(home, '.local/share/ostrakon/notes')
     if (opts.seeded) seed(dir, opts.seeded)
     const env: Record<string, string> = { HOME: home, PATH: bin }
@@ -795,6 +822,25 @@ describe('ostrakon jot --selection', () => {
     expect(tooLong).toMatchObject({ code: 1, shown: 'ostrakon: not saved\ntoo long: a note holds at most 8 KB\n', saved: [] })
     const binary = select({ tools: ['xclip'], selected: new Uint8Array([97, 0, 98]) })
     expect(binary).toMatchObject({ code: 1, shown: "ostrakon: not saved\nthat isn't text\n", saved: [] })
+  })
+
+  test('saves nothing when the tool stops partway, timed out or failed, and says why', () => {
+    const timedOut = select({ tools: ['xclip'], selected: 'first line of a password\n', fails: { code: 124, message: '' } })
+    expect(timedOut).toMatchObject({ code: 1, shown: "ostrakon: not saved\nCouldn't read the selection: no answer in 5 s\n", saved: [] })
+    const broken = select({ tools: ['xclip'], selected: 'partial', fails: { code: 1, message: 'Error: connection lost' } })
+    expect(broken).toMatchObject({ code: 1, shown: "ostrakon: not saved\nCouldn't read the selection: Error: connection lost\n", saved: [] })
+  })
+
+  test("names the tool's failure when it reads nothing for a reason other than an empty selection", () => {
+    const run = select({ tools: ['xclip'], fails: { code: 1, message: "Error: Can't open display: (null)" } })
+    expect(run).toMatchObject({ code: 1, shown: "ostrakon: not saved\nCouldn't read the selection: Error: Can't open display: (null)\n", saved: [] })
+    const quiet = select({ tools: ['xclip'], fails: { code: 3, message: '' } })
+    expect(quiet.shown).toBe("ostrakon: not saved\nCouldn't read the selection: exit status 3\n")
+  })
+
+  test('shows a message that starts with a dash', () => {
+    const run = select({ tools: ['xclip'], selected: 'x', args: ['--selection', '-p'] })
+    expect(run).toMatchObject({ code: 1, shown: 'ostrakon: not saved\n--project needs a project name\n', saved: [] })
   })
 
   test('refuses a very large selection quickly', () => {

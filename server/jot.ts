@@ -23,7 +23,7 @@ import { ulid } from '../plugin/src/ulid'
 
 const HUB_TIMEOUT_MS = 3000
 const REFUSED = 'the hub refused the token'
-const USAGE = 'usage: ostrakon jot [--project|-p <name>] <text | ->'
+const USAGE = 'usage: ostrakon jot [--project|-p <name>] <text | - | --selection>'
 // The longest note it saves, in bytes: neither this nor the hub caps a note otherwise, and a pasted
 // log would reach every machine and the phone.
 export const MAX_BYTES = 8 * 1024
@@ -207,7 +207,8 @@ const fromStdin = async (deps: JotDeps, empty: string): Promise<{ text: string }
     return { error: "that isn't text" }
   }
   if (text.includes('\0')) return { error: "that isn't text" }
-  text = text.replace(/\r?\n$/, '')
+  // A trailing CR goes too: the note file can't keep one (frontmatter.ts reads the end as a newline).
+  text = text.replace(/\r?\n$/, '').replace(/\r+$/, '')
   if (text.trim() === '') return { error: empty }
   return { text }
 }
