@@ -434,20 +434,27 @@ const setPane = ($: EngineInterface, edit: (state: PaneState) => PaneState) => u
 
 // The pane's handlers run one at a time: each reads the view the previous one left (fast j j j, or
 // v j v, would otherwise act twice on one row).
-// `queued` counts the handlers waiting or running; `steps`, the person's steps among them not yet
-// done (the ui.focus hook), and `stepRow` the row the last of them left the ring on.
 let tail: Promise<unknown> = Promise.resolve()
-let queued = 0
-let steps = 0
-let stepRow: string | undefined
 const serially = <T,>(work: () => Promise<T>): Promise<T> => {
-  queued += 1
-  const run = tail.then(work, work).finally(() => {
-    queued -= 1
-  })
+  const run = tail.then(work, work)
   tail = run.catch(() => undefined)
   return run
 }
+
+// A handler that moves the selection and the ring along the list (g, j, k, z, a digit, a row's
+// press, a settle, a person's step), in turn as any other. `moves` counts those waiting or
+// running; `steps`, the person's steps among them not yet done (the ui.focus hook), and `stepRow`
+// the row the last of them left the ring on.
+let moves = 0
+let steps = 0
+let stepRow: string | undefined
+const moving = <T,>(work: () => Promise<T>): Promise<T> => {
+  moves += 1
+  return serially(work).finally(() => {
+    moves -= 1
+  })
+}
+const MOVES: ReadonlySet<Action> = new Set<Action>(['down', 'up', 'top', 'fold'])
 
 const joined = (...parts: string[]) => parts.filter(part => part.trim() !== '').join('\n\n')
 
@@ -2205,9 +2212,10 @@ export const register: Register = (on, options) => {
     // Where the ring was when the terminal chose where this move goes.
     const from = ringAt ?? previous
     const move = focusMove(event)
+    // The person's moves only: the mod's own reach ringAt through focusKey.
     const go = async (element: string | undefined) => {
       const moved = await next(element === e.element ? e : { ...e, element })
-      if (moved.deny === undefined) ringAt = element
+      if (event.isPerson && moved.deny === undefined) ringAt = element
       return moved
     }
     // A person's step of one row (an arrow, Tab) while a move of the mod's is still to come or
@@ -2216,20 +2224,26 @@ export const register: Register = (on, options) => {
     // the row that move leaves selected, as j and k do; queued at once, so a key pressed after it
     // (Enter) waits for it. The ring goes where the terminal put it (on a row; stays, off the rows)
     // until the step moves it, and until then a press on that row (Enter) acts on the selection.
-    const step = event.isPerson && (queued > 0 || from !== previous) ? stepOf(move, from, drawnRows) : 0
+    const step = event.isPerson && (moves > 0 || from !== previous) ? stepOf(move, from, drawnRows) : 0
     if (step !== 0) {
       const to = move.kind === 'land' ? e.element : from
       if (move.kind === 'land') lastElement = e.element
       const landed = go(to)
       steps += 1
       stepRow = to
-      serially(async () => {
+      moving(async () => {
         try {
           // The terminal's landing first, so the step's own focus comes after it.
           await landed.catch(() => undefined)
           const now = await viewOf($)
-          // The move before it left the list (m, e, f): nothing to step from.
-          if (now.focus.kind !== 'line') return
+          // Off the rows by now (the key sheet opened, m, f): no row to step from, so the ring's
+          // landing counts, as it would have at once (it closes the sheet, ends the mode).
+          if (now.focus.kind !== 'line') {
+            const there = { element: to, isPerson: true }
+            const landing = routeFocus(focusMove(there), there, previous, now)
+            if (landing.pane) await setPane($, landing.pane)
+            return
+          }
           // ↑ on the top row goes to the search field, as the arrow does; anywhere else, as j and k.
           if (step < 0 && now.lines[0]?.key === now.pane.cursor) return await focusLine($, null)
           await act($, step > 0 ? 'down' : 'up')
@@ -2254,7 +2268,7 @@ export const register: Register = (on, options) => {
       const stayed = await go(landing.to)
       // In turn with the keys, so an Enter pressed right after acts once the ring is on the new row.
       const line = landing.wrap
-      serially(() => focusLine($, line)).catch(error => reportStorage($, error))
+      moving(() => focusLine($, line)).catch(error => reportStorage($, error))
       return stayed
     }
     return go(landing.to)
@@ -2273,7 +2287,7 @@ export const register: Register = (on, options) => {
       const asked = settles
       isSettling = true
       $.clock.after(SETTLE_MS, () => {
-        serially(() => settleRing($, asked)).catch(error => reportStorage($, error))
+        moving(() => settleRing($, asked)).catch(error => reportStorage($, error))
       })
     }
     drewAbove = hasAbove
@@ -2283,9 +2297,9 @@ export const register: Register = (on, options) => {
     }
     // Typing goes straight to state; everything else waits its turn (serially).
     const handlers: Handlers = {
-      action: action => run(serially(() => act($, action))),
+      action: action => run(MOVES.has(action) ? moving(() => act($, action)) : serially(() => act($, action))),
       switchKeys: () => serially(() => switchKeys($)).catch(error => reportStorage($, error)),
-      digit: n => run(serially(() => digit($, n))),
+      digit: n => run(moving(() => digit($, n))),
       pressSlot: slot => {
         const line = view.page.lines[slot]
         // A press on the selected row acts on the selection; so does any row's while the ring may
@@ -2293,7 +2307,7 @@ export const register: Register = (on, options) => {
         // the ring on.
         const isStepRow = steps > 0 && stepRow === slotKey(slot)
         const isSelection = view.focus.kind === 'line' && line !== undefined && (view.pane.cursor === line.key || isSettling || isStepRow)
-        run(serially(() => pressSlot($, line?.key, isSelection)))
+        run(moving(() => pressSlot($, line?.key, isSelection)))
       },
       searchInput: value => run(searchInput($, value)),
       searchSubmit: value => run(serially(() => searchSubmit($, value))),

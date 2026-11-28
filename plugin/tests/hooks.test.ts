@@ -1212,12 +1212,9 @@ test('⏎ with g and ↓ at once acts on the row the step goes to, not the one t
   await ui.unmount()
 })
 
-// The poll's realign reads the view, then the stored cursor. A g between the two read as a note
-// leaving the list, and the realign put the row before the g back.
-test("g while the poll's realign is reading goes to the top, and the realign doesn't put the old row back", async ($, on) => {
-  const dir = fixture()
-  // Once armed, the poll's realign (the next read of isOpen) gets the pane as it is, then waits
-  // with it until open.
+// Holds the poll's realign once armed: its view's read of the pane (after its read of isOpen)
+// gets the pane as it is, then waits with it until opened.
+const holdingRealign = (on: Parameters<typeof startSession>[1]) => {
   let open = () => {}
   const gate = new Promise<void>(resolve => (open = resolve))
   let phase: 'off' | 'armed' | 'next' | 'held' = 'off'
@@ -1233,6 +1230,25 @@ test("g while the poll's realign is reading goes to the top, and the realign doe
     }
     return next(e)
   })
+  return {
+    // The next poll, held in its realign.
+    hold: async (clock: Awaited<ReturnType<typeof startSession>>['clock']) => {
+      phase = 'armed'
+      await clock.advance(2000)
+      for (let i = 0; i < 1000 && !isHeld(); i++) await Promise.resolve()
+      expect(isHeld()).toBe(true)
+    },
+    open: () => open(),
+  }
+}
+
+const person = ($: Engine, element: string) => $.ui.focus({ component: 'Pane', requestId: PANE.requestId, element, origin: { kind: 'person' } })
+
+// The poll's realign reads the view, then the stored cursor. A g between the two read as a note
+// leaving the list, and the realign put the row before the g back.
+test("g while the poll's realign is reading waits its turn, goes to the top, and the realign doesn't put the old row back", async ($, on) => {
+  const dir = fixture()
+  const realign = holdingRealign(on)
   const { clock } = await startSession($, on, dir)
   await run($, 'jot', '')
   const ui = await mountPane($)
@@ -1242,21 +1258,117 @@ test("g while the poll's realign is reading goes to the top, and the realign doe
   await ui.press({ key: 'key-g' })
   await ui.press({ key: 'key-g' })
   expect(await ui.find({ type: 'Text', text: /^ to prompt$/ })).toBeDefined()
-  phase = 'armed'
-  await clock.advance(2000)
-  for (let i = 0; i < 1000 && !isHeld(); i++) await Promise.resolve()
-  expect(isHeld()).toBe(true)
-  // g, to the top row, while the realign holds the bottom row's view. In turn, it waits for the
-  // realign; before, it ran at once, and the realign put the bottom row back after it.
-  let isPressed = false
-  const pressed = ui.press({ key: 'key-g' }).then(() => (isPressed = true))
-  for (let i = 0; i < 1000 && !isPressed; i++) await Promise.resolve()
-  open()
-  await pressed
+  await realign.hold(clock)
+  // g, to the top row, while the realign holds the bottom row's view: in turn, it waits, and the
+  // bottom row is still selected.
+  await ui.press({ key: 'key-g' })
+  await clock.advance(50)
+  expect(await ui.find({ type: 'Text', text: /^ to prompt$/ })).toBeDefined()
+  realign.open()
   await clock.advance(50)
   // On cc's heading: its footer leads with fold, and d isn't a key there.
   expect(await ui.find({ type: 'Text', text: /^ fold$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^ to prompt$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test("a click on a row while the poll's realign is reading stays on that row", async ($, on) => {
+  const dir = fixture()
+  const realign = holdingRealign(on)
+  const { clock } = await startSession($, on, dir)
+  await run($, 'jot', '')
+  const ui = await mountPane($)
+  await ui.press({ key: 'key-app:toggleDiffPreSession' })
+  await ui.input({ key: 'q', text: '', kind: 'submit' })
+  await ui.press({ key: 'key-g' })
+  await realign.hold(clock)
+  // From the top row, a click on slot 2, cc's second note: it lands outside the queue.
+  await person($, 'slot-2')
+  realign.open()
+  await clock.advance(50)
+  await ui.press({ key: 'key-d' })
+  expect(noteIn(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH02').status).toBe('archived')
+  await ui.unmount()
+})
+
+test('the selected note leaving the list leaves the line that took its place selected, even once it comes back', async ($, on) => {
+  const dir = fixture()
+  const { clock } = await startSession($, on, dir)
+  await run($, 'jot', '')
+  const ui = await mountPane($)
+  await ui.press({ key: 'key-app:toggleDiffPreSession' })
+  await ui.input({ key: 'q', text: '', kind: 'submit' })
+  // cc's second note, in slot 2.
+  await ui.press({ key: 'key-g' })
+  await ui.press({ key: 'key-j' })
+  await ui.press({ key: 'key-j' })
+  const file = '/data/notes/01JA7K2M3Q9X4ZB6C8D0EFGH02.md'
+  dir.put(file, dir.get(file)?.replace('status: open', 'status: sent') ?? '')
+  await clock.advance(2000)
+  // infra's heading took its place; the note back on the list doesn't take the selection back.
+  expect(await ui.find({ type: 'Text', text: /^ fold$/ })).toBeDefined()
+  dir.put(file, dir.get(file)?.replace('status: sent', 'status: open') ?? '')
+  await clock.advance(2000)
+  expect(await ui.find({ type: 'Text', text: /rename the store helpers/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ fold$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ to prompt$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+// g moved the selection to the top, but its focus hasn't landed: the ring is still on slot 1,
+// where the terminal takes ↓ from.
+test("↓ while g's focus is still landing goes one row down from the top", async ($, on) => {
+  const dir = fixture()
+  const { clock } = await startSession($, on, dir)
+  await run($, 'jot', '')
+  const ui = await mountPane($)
+  await ui.press({ key: 'key-app:toggleDiffPreSession' })
+  await ui.input({ key: 'q', text: '', kind: 'submit' })
+  await ui.press({ key: 'key-g' })
+  await person($, 'slot-1')
+  // The kit never lands the mod's own focus, so g's stays in flight.
+  await ui.press({ key: 'key-g' })
+  await person($, 'slot-2')
+  // The step, in turn.
+  await clock.advance(50)
+  await ui.press({ key: 'key-d' })
+  expect(noteIn(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH01').status).toBe('archived')
+  expect(noteIn(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH02').status).toBe('open')
+  await ui.unmount()
+})
+
+test('a click on the next row while d archives lands on that row', async ($, on) => {
+  const dir = fixture()
+  await startSession($, on, dir)
+  await run($, 'jot', '')
+  const ui = await mountPane($)
+  await ui.press({ key: 'key-app:toggleDiffPreSession' })
+  await ui.input({ key: 'q', text: '', kind: 'submit' })
+  await ui.press({ key: 'key-g' })
+  await ui.press({ key: 'key-j' })
+  // d on cc's first note, and a click on cc's second while the archive is written.
+  await Promise.all([ui.press({ key: 'key-d' }), person($, 'slot-2')])
+  await ui.press({ key: 'key-d' })
+  expect(noteIn(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH01').status).toBe('archived')
+  expect(noteIn(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH02').status).toBe('archived')
+  expect(noteIn(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH03').status).toBe('open')
+  await ui.unmount()
+})
+
+test('g, the key sheet and ↓ at once: the ↓ closes the sheet, and the ring and the selection agree', async ($, on) => {
+  const dir = fixture()
+  await startSession($, on, dir)
+  await run($, 'jot', '')
+  const ui = await mountPane($)
+  await ui.press({ key: 'key-app:toggleDiffPreSession' })
+  await ui.input({ key: 'q', text: '', kind: 'submit' })
+  await ui.press({ key: 'key-g' })
+  await ui.press({ key: 'key-j' })
+  await ui.press({ key: 'key-j' })
+  // The ↓ the terminal took from slot 2: slot 3, infra's heading, where the ring stays.
+  await Promise.all([ui.press({ key: 'key-g' }), ui.press({ key: 'key-i' }), person($, 'slot-3')])
+  expect(await ui.find({ type: 'Text', text: /^ close keys$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^ fold$/ })).toBeDefined()
   await ui.unmount()
 })
 
