@@ -1956,9 +1956,9 @@ test('a note of one 70 KB run with no spaces opens the pane at once, its row cut
   const drawn = ((await ui.findAll({ type: 'Text' })) as Drawn[]).map(textOf)
   // Wrapping it for the preview took seconds a line, and the engine unloads a mod that blocks for 5.
   expect(performance.now() - started).toBeLessThan(2000)
-  const row = drawn.find(text => /^y+…$/.test(text))
-  expect(row).toBeDefined()
-  expect(cells(row ?? '')).toBeLessThan(PANE.props.bodyColumns)
+  // Cut to the row's text column: the pane is a column narrower than the body, and the age sits right.
+  const textWidth = PANE.props.bodyColumns - 1 - TEXT_COLUMN - 1 - WIDTH.age
+  expect(drawn).toContain(`${'y'.repeat(textWidth - 1)}…`)
   // The preview shows its first lines, the last of them cut.
   expect(drawn.some(text => text.startsWith(`${GLYPH.quote} yyy`) && text.endsWith(GLYPH.more))).toBe(true)
   await ui.unmount()

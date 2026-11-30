@@ -45,7 +45,14 @@ export const carriedIn = (prompt: string, texts: string[]) => {
   return texts.filter(text => carried.has(text))
 }
 
-export const oneLine = (text: string) => text.replaceAll(/\s*\n\s*/g, ' ').trim()
+// Line by line, not a regex around each newline: that backtracks over a long run of spaces or
+// tabs, and 70 KB of them took seconds (#180).
+export const oneLine = (text: string) =>
+  text
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line !== '')
+    .join(' ')
 
 // Terminal cells a character takes: two for wide East Asian characters, emoji and flags, none for
 // combining marks and joiners.

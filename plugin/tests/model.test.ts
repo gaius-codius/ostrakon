@@ -19,6 +19,7 @@ import {
   keysFor,
   labelsOf,
   linesOf,
+  oneLine,
   matchOf,
   ownKeys,
   pageOf,
@@ -336,7 +337,14 @@ describe('model', () => {
     expect(lines.at(-1)).toBe(`${'x'.repeat(70_000 % 60)} tail`)
     expect(lines.join('').replaceAll(' ', '')).toBe(`lead${run}tail`)
     // A wide character at width one still gets a line of its own.
-    expect(wrap('日本', 1).filter(line => line !== '')).toEqual(['日', '本'])
+    expect(wrap('日本', 1)).toEqual(['日', '本', ''])
+  })
+
+  test('a long run of tabs or spaces makes one line at once (#180)', () => {
+    const started = performance.now()
+    expect(oneLine(`x${'\t'.repeat(70_000)}x`)).toBe(`x${'\t'.repeat(70_000)}x`)
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(oneLine(' a \n\t\n  b\tc \n')).toBe('a b\tc')
   })
 
   test("a long status keeps its queued count: the problem's text is cut instead", () => {
