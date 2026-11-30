@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 
 import type { Note } from '../types'
 import { MemDir } from './memdir'
@@ -128,15 +129,13 @@ test('a hub out of reach is only the footer, never the load report', { options: 
   expect(reportOf(dir).problems).toEqual([])
 })
 
-// The kit keeps $.state across session.end; /clear and /resume reset it. From the end on, until
-// the mod writes them again, the footer's sync values read as never written, as after the reset.
+// The kit keeps $.state across session.end; /clear and /resume reset it once the end's hooks have
+// all returned. `end` ends the session, then makes the footer's sync values read as never written
+// until the mod writes them again, as after the reset; then the mod's deferred reload runs.
+type Clock = Awaited<ReturnType<typeof startSession>>['clock']
 const resetSyncOnEnd = (on: Parameters<typeof startSession>[1]) => {
   const reset = new Set<string>()
-  on('session.end', (_, e) => {
-    reset.add('sync')
-    reset.add('mirror')
-    return { sessionId: e.sessionId }
-  })
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('state.get', async (_, e, next) => {
     const answer = await next(e)
     if (!reset.has((e as { key?: string }).key ?? '') || answer.value === undefined) return answer
@@ -147,21 +146,38 @@ const resetSyncOnEnd = (on: Parameters<typeof startSession>[1]) => {
     if (set.value?.isSet) reset.delete((e as { key?: string }).key ?? '')
     return set
   })
+  return async ($: Engine, clock: Clock, reason: 'clear' | 'resume') => {
+    await $.session.end({ reason, sessionId: 'sess-1' } as never)
+    reset.add('sync')
+    reset.add('mirror')
+    await clock.advance(200)
+  }
 }
 
+const offline = () => ({ deny: 'connect ECONNREFUSED' })
+const tokenRefused = () => ({ value: { status: 401, ok: false, headers: {}, text: '{"error":"unauthorized"}' } })
+
 for (const reason of ['clear', 'resume'] as const) {
-  test(`after /${reason} the footer still says the hub is unreachable`, { options: HUB }, async ($, on) => {
-    const dir = new MemDir()
-    put(dir, MINE, 'a local note', CC, 5)
-    on('http.fetch', () => ({ deny: 'connect ECONNREFUSED' }))
-    resetSyncOnEnd(on)
-    const { clock } = await startSession($, on, dir)
-    await clock.advance(10)
-    await $.session.end({ reason, sessionId: 'sess-1' } as never)
-    const ui = await mountPane($)
-    expect(await texts(ui)).toContain('hub offline · 1 queued')
-    await ui.unmount()
-  })
+  for (const [what, fetch, footer] of [
+    ['is unreachable', offline, 'hub offline · 1 queued'],
+    ['refused the token', tokenRefused, 'hub refused the token · 1 queued'],
+  ] as const) {
+    test(`after /${reason} the footer still says the hub ${what}`, { options: HUB }, async ($, on) => {
+      const dir = new MemDir()
+      put(dir, MINE, 'a local note', CC, 5)
+      on('http.fetch', fetch)
+      const end = resetSyncOnEnd(on)
+      const { clock } = await startSession($, on, dir)
+      await clock.advance(10)
+      const before = await mountPane($)
+      expect(await texts(before)).toContain(footer)
+      await before.unmount()
+      await end($, clock, reason)
+      const ui = await mountPane($)
+      expect(await texts(ui)).toContain(footer)
+      await ui.unmount()
+    })
+  }
 }
 
 test("after /clear the footer still gives the hub's reason for a note it refused", { options: HUB }, async ($, on) => {
@@ -177,10 +193,10 @@ test("after /clear the footer still gives the hub's reason for a note it refused
     if (e.url.includes('wait=25')) await new Promise<void>(resolve => waiting.push(resolve))
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], cursor: 1 }) } }
   })
-  resetSyncOnEnd(on)
+  const end = resetSyncOnEnd(on)
   const { clock } = await startSession($, on, dir)
   await clock.advance(10)
-  await $.session.end({ reason: 'clear', sessionId: 'sess-1' } as never)
+  await end($, clock, 'clear')
   const ui = await mountPane($)
   expect((await texts(ui)).find(text => text.startsWith('hub refused'))).toMatch(/^hub refused: too long.*· 1 queued$/)
   await ui.unmount()
