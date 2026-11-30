@@ -308,6 +308,8 @@ test("when theirs is copied but our write fails, retries don't copy it again", (
   advance(DELAY.retry)
   expect(disk()).toBe('ours!')
   expect(copies()).toHaveLength(1)
+  // The save that finally works names the copy again, since the failure line replaced it.
+  expect(events.at(-1)).toEqual({ kind: 'conflict', copy: copies()[0] ?? '' })
 })
 
 test('a writer that replaces ours between the rename and the read-back is copied aside before quitting', () => {

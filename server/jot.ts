@@ -247,6 +247,8 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
   const selection = 'selection' in parsed
   const read = 'stdin' in parsed ? await fromStdin(deps, selection ? 'nothing selected' : 'nothing to save') : { text: parsed.text }
   if ('error' in read) return { out: [], err: [`ostrakon jot: ${read.error}`], code: 1 }
+  // Every source: argv and the scratchpad's sends too, not only stdin.
+  if (read.text.includes('\0')) return { out: [], err: ["ostrakon jot: that isn't text"], code: 1 }
   if (isTooLong(read.text)) return { out: [], err: [`ostrakon jot: ${TOO_LONG}`], code: 1 }
   const file = settingsFileOf(deps.home, deps.env)
   let settings: Settings

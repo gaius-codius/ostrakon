@@ -104,6 +104,15 @@ const abandonedAs = async (path: string, self: Me): Promise<string | undefined> 
   return owner.started !== '' && state.started !== owner.started ? owner.token : undefined
 }
 
+// The instance a lock is now, as abandonedAs names it, read again just before it's cleared: a lock
+// taken while a lookup ran is someone's live one.
+const instanceAt = (path: string) => {
+  const owner = readOwner(path)
+  if (owner) return owner.token
+  const made = madeAt(path)
+  return made === undefined ? undefined : `ownerless${made}`
+}
+
 const tryTake = (path: string, owner: string) => {
   try {
     mkdirSync(path, { mode: 0o700 })
@@ -129,12 +138,14 @@ const tryTake = (path: string, owner: string) => {
 // by age, so a window that stalls mid-takeover keeps its guard.
 const takeOver = async (path: string, instance: string, owner: string, self: Me) => {
   const guard = `${path}.recovering-${instance}`
-  if ((await abandonedAs(guard, self)) !== undefined) clear(guard, 'stale')
+  const stale = await abandonedAs(guard, self)
+  if (stale !== undefined && instanceAt(guard) === stale) clear(guard, 'stale')
   if (!tryTake(guard, owner)) return
   try {
-    if ((await abandonedAs(path, self)) === instance) clear(path, 'abandoned')
+    if ((await abandonedAs(path, self)) === instance && instanceAt(path) === instance) clear(path, 'abandoned')
   } finally {
-    clear(guard, 'released')
+    // Only our own guard: another window's, taken after ours was cleared as stale, stays.
+    release(guard, owner.split(' ')[0] ?? '')
   }
 }
 

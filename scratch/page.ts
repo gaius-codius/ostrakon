@@ -1,7 +1,22 @@
 // The scratch page on disk (SPEC §14.3): `scratch.md` and the cursor's `.scratch.state.json`, in a
 // folder of their own, apart from the notes, so neither the folder adapter nor the hub sees them.
 
-import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
 export const PAGE = 'scratch.md'
@@ -68,7 +83,42 @@ const target = (path: string) => {
   try {
     return realpathSync(path)
   } catch {
-    return resolve(dirname(path), readlinkSync(path))
+    // A chain of links ending at a missing file: followed to its end, so no link in it is replaced.
+    let at = path
+    for (let hops = 0; hops < 40; hops += 1) {
+      try {
+        if (!lstatSync(at).isSymbolicLink()) return at
+      } catch {
+        return at
+      }
+      at = resolve(dirname(at), readlinkSync(at))
+    }
+    throw new Error(`too many symlinks at ${path}`)
+  }
+}
+
+// Written and flushed to the disk before it's renamed into place, and the folder flushed after, so
+// a power cut leaves the old page or the new one, never an empty file.
+const writeDurably = (path: string, data: string, mode: number, flag: string) => {
+  const fd = openSync(path, flag, mode)
+  try {
+    writeSync(fd, data)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+const syncFolder = (dir: string) => {
+  try {
+    const fd = openSync(dir, 'r')
+    try {
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    // Some systems can't open or flush a folder; the rename itself is still atomic.
   }
 }
 
@@ -86,9 +136,10 @@ const writeAtomic = (dir: string, name: string, data: string) => {
   }
   const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
   try {
-    writeFileSync(tmp, data, { mode })
+    writeDurably(tmp, data, mode, 'wx')
     chmodSync(tmp, mode)
     renameSync(tmp, path)
+    syncFolder(dirname(path))
   } catch (e) {
     rmSync(tmp, { force: true })
     throw e
@@ -126,7 +177,7 @@ export const conflictName = (at: Date, n = 1) =>
 export const writeConflictCopy = (dir: string, page: string, at: Date) => {
   const home = dirname(target(join(dir, PAGE)))
   const tmp = join(home, `.scratch.conflict.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
-  writeFileSync(tmp, page, { mode: 0o600 })
+  writeDurably(tmp, page, 0o600, 'wx')
   let canLink = true
   try {
     for (let n = 1; ; n += 1) {
@@ -134,7 +185,8 @@ export const writeConflictCopy = (dir: string, page: string, at: Date) => {
       const path = join(home, name)
       try {
         if (canLink) linkSync(tmp, path)
-        else writeFileSync(path, page, { mode: 0o600, flag: 'wx' })
+        else writeDurably(path, page, 0o600, 'wx')
+        syncFolder(home)
         return home === dir ? name : path
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code

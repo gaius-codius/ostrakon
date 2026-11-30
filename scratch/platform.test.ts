@@ -91,7 +91,7 @@ test('`ostrakon doctor` reports a native package that does not load', () => {
     const section = (out: string) => out.slice(out.indexOf('== the scratchpad')).split('\n')[1]
     const native = `OpenTUI's native package for ${process.platform}-${process.arch} didn't load`
     expect(section(doctor('Linux-x86_64'))).toStartWith(`  !!  ostrakon scratch can't run: ${native}`)
-    expect(section(doctor('Linux-x86_64'))).toEndWith(`To reinstall its packages: cd ${join(root, 'scratch')} && bun install --frozen-lockfile`)
+    expect(section(doctor('Linux-x86_64'))).toEndWith(`To reinstall its packages: cd ${join(root, 'scratch')} && bun install --frozen-lockfile --production`)
     expect(section(doctor('FreeBSD-amd64'))).toStartWith(`  --  ostrakon scratch isn't available on this platform: ${native}`)
   } finally {
     rmSync(root, { recursive: true, force: true })

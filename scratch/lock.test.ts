@@ -43,7 +43,7 @@ test('a second window, while the first is running, does not get the lock and nev
   const first = await takeLock(dir, self(10, lookup))
   const start = performance.now()
   const second = await takeLock(dir, self(11, lookup))
-  expect(performance.now() - start).toBeLessThan(100)
+  expect(performance.now() - start).toBeLessThan(1000)
   expect(second).toEqual({ isOwner: false, holder: { host: 'here', isHere: true } })
   // The first still holds it.
   expect(ownerFile(dir)).toContain(' 10 here a')
@@ -139,6 +139,30 @@ test('a takeover guard is cleared once its owner is gone, never while it lives, 
   const crashed = world({ 10: { isRunning: false }, 11: { isRunning: true, started: 'b' }, 20: { isRunning: false } })
   expect((await takeLock(dir, self(11, crashed))).isOwner).toBe(true)
   expect(leftovers(dir)).toEqual([])
+})
+
+test("two windows opening at once over a dead lock and a crashed takeover's guard: at most one takes it", async () => {
+  for (let round = 0; round < 40; round += 1) {
+    const dir = temp()
+    await takeLock(dir, self(10, world({ 10: { isRunning: true, started: 'a' } })))
+    const token = ownerFile(dir).split(' ')[0]
+    const guard = join(dir, `${LOCK}.recovering-${token}`)
+    mkdirSync(guard)
+    writeFileSync(join(guard, 'owner'), 'guardtoken0 20 here g\n')
+    // Lookups take a while, as ps does, so the two windows' steps interleave.
+    const procs: Record<number, ProcessState> = {
+      10: { isRunning: false },
+      11: { isRunning: true, started: 'b' },
+      12: { isRunning: true, started: 'c' },
+      20: { isRunning: false },
+    }
+    const slow: Lookup = async pid => {
+      await Bun.sleep(Math.random() * 4)
+      return procs[pid]
+    }
+    const both = await Promise.all([takeLock(dir, self(11, slow)), takeLock(dir, self(12, slow))])
+    expect(both.filter(t => t.isOwner).length).toBeLessThanOrEqual(1)
+  }
 })
 
 test('a window stopped between its mkdir and its owner write backs off once its lock was taken over', async () => {

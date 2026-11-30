@@ -69,7 +69,7 @@ test('scratch installs its packages the first time, and again only when the lock
     '#!/usr/bin/env bash\n[ "$1" = --version ] && { echo "$BUN_VERSION"; exit; }\necho "bun $* in $(basename "$PWD")" >> "$LOG"\nif [ "$1" = install ]; then [ -z "$FAIL_INSTALL" ] || exit 1; mkdir -p node_modules; fi\n',
   )
   chmodSync(join(root, 'stubs/bun'), 0o755)
-  const main = `bun --no-env-file ${join(root, 'scratch/main.ts')} --x in ${root.split('/').pop()}`
+  const main = `bun --no-env-file --config=/dev/null ${join(root, 'scratch/main.ts')} --x in ${root.split('/').pop()}`
 
   // A Bun too old for the scratchpad is named before anything is installed.
   const old = scratch(root, false, '1.3.14')
@@ -102,4 +102,18 @@ test("ostrakon jot doesn't read a .env in the folder it runs from, so the note g
   expect(run.stdout.toString()).toBe('Saved.\n')
   expect(existsSync(join(elsewhere, 'notes'))).toBe(false)
   expect(existsSync(join(home, '.local/share/ostrakon/notes'))).toBe(true)
+})
+
+test("ostrakon jot doesn't load a bunfig.toml from the folder it runs from", () => {
+  const home = mkdtempSync(join(tmpdir(), 'ostrakon-test-'))
+  const cwd = mkdtempSync(join(tmpdir(), 'ostrakon-test-'))
+  dirs.push(home, cwd)
+  writeFileSync(join(cwd, 'bunfig.toml'), 'preload = ["./p.ts"]\n')
+  writeFileSync(join(cwd, 'p.ts'), `require('node:fs').writeFileSync(${JSON.stringify(join(cwd, 'marker'))}, 'ran')\n`)
+  const run = Bun.spawnSync(['bash', join(import.meta.dir, '../bin/ostrakon'), 'jot', 'call the plumber'], {
+    cwd,
+    env: { HOME: home, PATH: process.env.PATH ?? '' },
+  })
+  expect(run.stdout.toString()).toBe('Saved.\n')
+  expect(existsSync(join(cwd, 'marker'))).toBe(false)
 })

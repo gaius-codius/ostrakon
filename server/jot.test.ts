@@ -650,6 +650,13 @@ describe('ostrakon jot -', () => {
     expect((await jot(['-'], piped(deps, 'a\0b'))).err).toEqual(["ostrakon jot: that isn't text"])
   })
 
+  test('refuses a NUL in a note from the arguments too', async () => {
+    const { deps } = setup()
+    const result = await jot(['--', 'a\0b'], deps)
+    expect(result.code).toBe(1)
+    expect(result.err).toEqual(["ostrakon jot: that isn't text"])
+  })
+
   test('stops reading a stream that never ends once it is over the limit', async () => {
     let pulls = 0
     const endless = new ReadableStream<Uint8Array>({

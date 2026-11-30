@@ -79,6 +79,8 @@ scratch_packages() {
   cp "$dir/bun.lock" "$dir/node_modules/.ostrakon-lock"
 }
 
+# --config=/dev/null: Bun would load a bunfig.toml from the folder you're in, and its preload would run
+# that folder's code.
 need_bun() { command -v bun >/dev/null || { echo "ostrakon: needs Bun (https://bun.sh)" >&2; exit 1; }; }
 
 case ${1:-help} in
@@ -87,7 +89,7 @@ case ${1:-help} in
   version | -V | --version)
     v=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$ROOT/plugin/.claude-plugin/plugin.json" | head -n 1)
     echo "ostrakon $v ($(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo 'not a git checkout'))" ;;
-  pair) shift; need_bun; load_env; exec bun "$ROOT/server/hub.ts" pair "$@" ;;
+  pair) shift; need_bun; load_env; exec bun --config=/dev/null "$ROOT/server/hub.ts" pair "$@" ;;
   jot)
     shift
     if [ "${1:-}" = --ask ]; then exec "$ROOT/bin/jot-ask"; fi
@@ -101,11 +103,11 @@ case ${1:-help} in
     done
     # --no-env-file: Bun would read a .env in the folder you're in, and its OSTRAKON_HUB_URL would
     # send the note to that hub.
-    need_bun; exec bun --no-env-file "$ROOT/server/jot.ts" jot "$@" ;;
-  scratch) shift; need_bun; scratch_packages; exec bun --no-env-file "$ROOT/scratch/main.ts" "$@" ;;
+    need_bun; exec bun --no-env-file --config=/dev/null "$ROOT/server/jot.ts" jot "$@" ;;
+  scratch) shift; need_bun; scratch_packages; exec bun --no-env-file --config=/dev/null "$ROOT/scratch/main.ts" "$@" ;;
   # The hub files issues only with the tokens in $ENV_FILE, never ones your shell exports for
   # your own use (SPEC §9.2 Filing).
-  hub) shift; need_bun; unset GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; load_env filing; exec bun "$ROOT/server/hub.ts" "$@" ;;
+  hub) shift; need_bun; unset GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; load_env filing; exec bun --config=/dev/null "$ROOT/server/hub.ts" "$@" ;;
   help | -h | --help) usage ;;
   *) echo "ostrakon: unknown command: $1" >&2; usage >&2; exit 1 ;;
 esac

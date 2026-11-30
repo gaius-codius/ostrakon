@@ -198,6 +198,7 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   const status = news ?? resting
   // A ctrl+q that couldn't save arms the next one to quit without saving; any other key disarms it.
   const quitArmed = useRef(false)
+  const quitAskedAt = useRef(0)
   const passing = useRef<ReturnType<typeof setTimeout>>(undefined)
   // Shows news on the status line; a passing one gives way to the hint after a moment.
   const say = (next: Status, passes: boolean) => {
@@ -295,11 +296,15 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
 
   useKeyboard(key => {
     if (key.ctrl && key.name === 'q') {
-      // A held ctrl+q repeats: only a fresh press may answer the ask.
+      // A held ctrl+q repeats: only a fresh press may answer the ask. Without the kitty protocol a
+      // held key has no repeat flag, so a press this soon after the ask counts as the same one held.
       if (key.repeated) return
+      const at = (now ?? Date.now)()
+      if (quitArmed.current && at - quitAskedAt.current < SEND_REPEAT_MS) return
       const why = onQuit(quitArmed.current)
       if (why !== undefined) {
         quitArmed.current = true
+        quitAskedAt.current = at
         clearTimeout(passing.current)
         setStatus({ text: STATUS.quitAnyway(why), tone: 'problem' })
       }

@@ -70,6 +70,8 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
   let stamp = opened.stamp
   let base: string | undefined = forEditor(raw)
   let failing: string | undefined
+  // A conflict copy made by a save whose write then failed: named again once a save works.
+  let unsaid: string | undefined
 
   const timer: Record<'save' | 'saveAtMost' | 'retry' | 'poll', (() => void) | undefined> = {
     save: undefined,
@@ -130,6 +132,7 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
           return true
         } else {
           copy = writeConflictCopy(dir, theirs, now())
+          unsaid = copy
           // Theirs is safe in the copy: a retry after a failed write below doesn't copy it again.
           raw = theirs
           stamp = current
@@ -158,8 +161,9 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
       if (failing !== undefined) {
         failing = undefined
         cancel('retry')
-        if (!copy) report({ kind: 'saved' })
+        if (!copy) report(unsaid === undefined ? { kind: 'saved' } : { kind: 'conflict', copy: unsaid })
       }
+      unsaid = undefined
       return true
     } catch (e) {
       failing = message(e)

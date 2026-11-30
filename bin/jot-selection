@@ -69,7 +69,7 @@ if [ "$status" -ne 0 ] && [ "$size" -lt "$CAP" ]; then
 fi
 
 # jot's stderr holds only its own messages, never the note's text.
-out=$(bun "$ROOT/server/jot.ts" jot ${1+"$@"} <"$selection" 2>"$err")
+out=$(bun --config=/dev/null "$ROOT/server/jot.ts" jot ${1+"$@"} <"$selection" 2>"$err")
 code=$?
 problem=$(grep -v '^usage:' "$err")
 
