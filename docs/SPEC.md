@@ -559,21 +559,24 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 - `ostrakon scratch` opens the page. There's one page in v1.
 - Code: `scratch/` at the repo root, with its own `package.json` (like `server/`), run by `bin/ostrakon` with Bun. Dependencies: `@opentui/core` and `@opentui/react`, pinned to an exact version, and `react`.
 - The first run installs its packages (`bun install --frozen-lockfile` in `scratch/`), and so does the first run after an update changes `scratch/bun.lock`. `scratch/node_modules/.ostrakon-lock` is a copy of the lock they were installed from.
-- It needs Bun 1.3.14 or newer, and OpenTUI's native package for the platform (Linux x64/arm64, macOS). Without them, `ostrakon scratch` says the scratchpad isn't available on this platform, says why, and exits 1. The check runs before anything loads OpenTUI's renderer (`scratch/platform.ts`). Nothing else in ostrakon depends on it.
+- It needs Bun 1.4.0 or newer (OpenTUI needs 1.3.14, and `scratch/bun.lock`, lockfile version 2, needs 1.4.0 to install), and OpenTUI's native package for the platform (Linux x64/arm64, macOS). Without them, `ostrakon scratch` says the scratchpad isn't available on this platform, says why, and exits 1. The check runs before anything loads OpenTUI's renderer (`scratch/platform.ts`); `bin/ostrakon` checks the Bun version before installing too, since an older Bun fails on the lock with the wrong reason. Nothing else in ostrakon depends on it.
 - `ostrakon doctor` checks that the native package loads (`bun scratch/main.ts --check`). It's a problem to fix on a platform OpenTUI builds for, and a note on any other.
-- Launching from a key is the desktop's job. The README gives a Hyprland special-workspace bind (Hyprland calls this a "scratchpad"), plus a line for other desktops.
+- Launching from a key is the desktop's job. The README will give a Hyprland special-workspace bind (Hyprland calls this a "scratchpad"), plus a line for other desktops (#163).
 
 ### 14.3 The page
 
 - Location: `scratch.md` in `$OSTRAKON_SCRATCH_DIR`, else `$XDG_DATA_HOME/ostrakon/scratch/`, else `~/.local/share/ostrakon/scratch/`.
-- The folder is kept apart from the notes folder on purpose. The folder adapter (`mirrorDir`) and the hub never see it (ADR 0012), so last-writer-wins can't drop an edit. If you put the folder inside Dropbox or Syncthing, that's your choice, with their conflict copies.
-- Plain text, UTF-8, saved exactly as typed. No front matter. The cursor position is kept in a separate file, `.scratch.state.json` (`{"cursor": <offset>}`), so the page stays clean for other editors. A cursor past the end, or state that can't be read, opens at the top.
+- The folder is kept apart from the notes folder on purpose. The folder adapter (`mirrorDir`) and the hub never see it, so last-writer-wins can't drop an edit. If you put the folder inside Dropbox or Syncthing, that's your choice, with their conflict copies.
+- Plain text, UTF-8, saved exactly as typed. No front matter. The cursor position is kept in a separate file, `.scratch.state.json` (`{"cursor": <offset>}`), so the page stays clean for other editors. The cursor is an index into the text, not a screen position, so wide characters and tabs come back where they were. A cursor past the end opens at the end; state that can't be read opens at the top.
+- A new page is the owner's alone (0600). A save keeps the page's permissions, and a page that is a symlink is written where it points, so the link stays.
 - A page that exists but can't be read (no permission, a folder in its place) is an error, and the scratchpad doesn't open: an empty page saved over it would lose it.
 - No size cap on the page.
 
 ### 14.4 Saving
 
 - **Autosave:** 500 ms after the last change. Write a temp file in the same folder, then rename it over `scratch.md` (§6.2).
+- **Untouched:** a page with no changes since it was opened isn't written on quit (only the cursor is), so quitting a window left open never puts an older page back over a newer one.
+- **Line endings:** the editor holds lines with `\n`. A page saved with CRLF throughout is written back with CRLF; a page with mixed endings is taken as it comes.
 - **On exit:** save at once on `ctrl+q` (built), SIGTERM, SIGHUP (window closed) and SIGINT, then restore the terminal and exit 0.
 - **SIGKILL** can't be caught. You lose at most the last 500 ms of typing, and the terminal is left in the alternate screen with the mouse on (`reset` fixes it). Accepted.
 - **A save fails** (disk full, permissions): the status line says so in the error tone and keeps retrying every 5 s. The text stays in memory, and quitting asks before it discards anything.
@@ -593,7 +596,7 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 - `ctrl+s` sends the selection, or the current logical line when nothing is selected. The text is trimmed. Empty text: "nothing to send", and nothing is saved.
 - **The project:**
   - A leading `@name` files the note under that project, matched as `jot --project` matches (§9.5), and the `@name` is dropped from the note. This is the same rule as `jot --ask`.
-  - Otherwise the note goes under the project of the folder `ostrakon scratch` was started in, if the notes know that project (ADR 0007).
+  - Otherwise the note goes under the project of the folder `ostrakon scratch` was started in, if the notes know that project.
   - Otherwise it has no project.
   - An unknown or ambiguous `@name` is refused with the known names, and nothing is saved.
 - **The path:** call `jot()` from `server/jot.ts` in-process, with the same deps. It is the code path behind `ostrakon jot` and #155. The note is `by: you`, `origin` this host, written with a temp file and a rename, then posted to the hub with a 3 s bound.
@@ -632,7 +635,7 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
 
 - **Selection** is the text between its two ends, as in an editor (OpenTUI's `selectionOccupancy: boundary`). OpenTUI's default also takes the character under the far end, as a terminal's mouse selection does, so a word selected with `ctrl+shift+→` came with the next word's first letter.
 - **Which terminals send which keys:** `ctrl+shift+<letter>` and `alt+shift+<letter>` reach the app only through the kitty keyboard protocol, which OpenTUI turns on where the terminal has it (kitty, Ghostty, foot, WezTerm, Alacritty). Elsewhere (tmux, most others) they arrive as `ctrl+<letter>` and an `alt`+arrow, so selecting uses Shift with the arrows, `ctrl+home` and `ctrl+end`.
-- **`alt+<` and `alt+>`** arrive without that protocol as ESC then the key, which OpenTUI's parser leaves unnamed. The page hands those two to the textarea again as the named keys, so the bindings still decide what they do.
+- **`alt+<` and `alt+>`** arrive without that protocol as ESC then the key, which OpenTUI's parser leaves unnamed; through it, on a US layout, as `alt+shift+,` and `alt+shift+.` with the typed character beside them. The page hands either form to the textarea again as the named keys, so the bindings still decide what they do.
 - **Undo** groups steps: one step per word, and a new step after a pause of 1 s or a cursor jump. A paste is one step. OpenTUI's native history can't group steps (it has only `undo()`, `redo()` and `clearHistory()`), so the app keeps its own history:
   - Edits are stored as diffs (offset, removed, inserted, cursor before and after), not page copies, capped at 500 steps.
   - The diffs are fed from `onContentChange`. A change whose text equals the history's current text is ignored, because `setText` reports its own change afterwards. Without that check, every undo cleared the redo stack.

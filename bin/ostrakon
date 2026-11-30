@@ -64,9 +64,16 @@ load_env() {
 scratch_packages() {
   local dir=$ROOT/scratch
   cmp -s "$dir/bun.lock" "$dir/node_modules/.ostrakon-lock" && return 0
+  # Before installing: an older Bun may not read the lock, and would fail with the wrong reason.
+  local have min=1.4.0  # scratch/platform.ts MIN_BUN
+  have=$(bun --version)
+  if [ "$(printf '%s\n' "$min" "$have" | sort -V | head -n 1)" != "$min" ]; then
+    echo "ostrakon: the scratchpad isn't available on this platform: it needs Bun $min or newer, and this is $have" >&2
+    exit 1
+  fi
   echo "ostrakon: installing the scratchpad's packages (once)" >&2
-  if ! (cd "$dir" && bun install --frozen-lockfile --silent) >&2; then
-    echo "ostrakon: couldn't install the scratchpad's packages; to try again: cd $dir && bun install --frozen-lockfile" >&2
+  if ! (cd "$dir" && bun install --frozen-lockfile --production --silent) >&2; then
+    echo "ostrakon: couldn't install the scratchpad's packages; to try again: cd $dir && bun install --frozen-lockfile --production" >&2
     exit 1
   fi
   cp "$dir/bun.lock" "$dir/node_modules/.ostrakon-lock"

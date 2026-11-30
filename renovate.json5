@@ -30,11 +30,19 @@
       extractVersion: '^@biomejs/biome@(?<version>.+)$',
     },
     {
-      // Dev-only: the hub's type-check and the phone tests (server/, tools/phone/).
+      // The hub's type-check, the phone tests and the scratchpad (server/, tools/phone/, scratch/).
       description: 'Bun packages: one PR for minor and patch updates',
       matchManagers: ['bun'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'Bun packages',
+    },
+    {
+      // The scratchpad runs on OpenTUI, which is 0.x: a minor version can break it, so each
+      // update is a PR of its own, tested by itself (tools/screens/scratch.sh).
+      description: 'OpenTUI: a PR of its own',
+      matchManagers: ['bun'],
+      matchPackageNames: ['@opentui/**'],
+      groupName: null,
     },
   ],
 }

@@ -2,7 +2,8 @@
 // native package for this platform. Checked before anything imports OpenTUI's renderer, so a
 // missing package is one plain message, not a stack trace.
 
-export const MIN_BUN = '1.3.14'
+// OpenTUI needs 1.3.14; scratch/bun.lock (lockfile version 2) needs 1.4.0 to install.
+export const MIN_BUN = '1.4.0'
 export const UNAVAILABLE = "ostrakon: the scratchpad isn't available on this platform"
 
 // What stops it, or undefined when it can run. `load` loads the native library and throws when it

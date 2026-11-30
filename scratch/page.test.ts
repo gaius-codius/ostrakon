@@ -1,10 +1,10 @@
 // Where the scratch page lives, and how it and the cursor are saved (SPEC §14.3).
 import { afterEach, expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { PAGE, readCursor, readPage, STATE, savePage, scratchDir } from './page.ts'
+import { forEditor, PAGE, readCursor, readPage, STATE, savePage, scratchDir } from './page.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -71,4 +71,54 @@ test('a failed save throws, leaves the old page whole and no temp file', () => {
   }
   expect(readPage(dir)).toBe('old')
   expect(readdirSync(dir).filter(name => name.endsWith('.tmp'))).toEqual([])
+})
+
+test("a new page is the owner's alone, and a save keeps the page's own permissions", () => {
+  const dir = temp()
+  savePage(dir, 'one', 0)
+  expect(statSync(join(dir, PAGE)).mode & 0o777).toBe(0o600)
+  chmodSync(join(dir, PAGE), 0o640)
+  savePage(dir, 'two', 0)
+  expect(statSync(join(dir, PAGE)).mode & 0o777).toBe(0o640)
+})
+
+test('a page that is a symlink is saved where it points, and stays a link', () => {
+  const dir = temp()
+  const vault = join(temp(), 'vault.md')
+  writeFileSync(vault, 'old')
+  symlinkSync(vault, join(dir, PAGE))
+  savePage(dir, 'new', 3)
+  expect(lstatSync(join(dir, PAGE)).isSymbolicLink()).toBe(true)
+  expect(readFileSync(vault, 'utf8')).toBe('new')
+  expect(readPage(dir)).toBe('new')
+})
+
+test("an untouched page isn't written, so a stale window can't put an older page back; the cursor still is", () => {
+  const dir = temp()
+  savePage(dir, 'opened', 0)
+  // Another window saved a newer page since this one opened it.
+  writeFileSync(join(dir, PAGE), 'newer')
+  savePage(dir, 'opened', 3, 'opened')
+  expect(readPage(dir)).toBe('newer')
+  expect(JSON.parse(readFileSync(join(dir, STATE), 'utf8'))).toEqual({ cursor: 3 })
+})
+
+test('CRLF endings come back as they were; mixed or LF pages are left as they are', () => {
+  const dir = temp()
+  const crlf = 'a\r\nb\r\n'
+  expect(forEditor(crlf)).toBe('a\nb\n')
+  savePage(dir, 'a\nb\nc\n', 0, crlf)
+  expect(readPage(dir)).toBe('a\r\nb\r\nc\r\n')
+  // Quitting at once leaves the file's bytes alone.
+  writeFileSync(join(dir, PAGE), crlf)
+  savePage(dir, forEditor(crlf), 0, crlf)
+  expect(readPage(dir)).toBe(crlf)
+  // Mixed endings aren't a CRLF page: taken as they come.
+  expect(forEditor('a\r\nb\n')).toBe('a\r\nb\n')
+})
+
+test('a folder made for the page is private', () => {
+  const dir = join(temp(), 'new')
+  savePage(dir, 'x', 0)
+  expect(statSync(dir).mode & 0o777).toBe(0o700)
 })

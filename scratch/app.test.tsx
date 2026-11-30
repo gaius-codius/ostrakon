@@ -63,6 +63,23 @@ test('opens with the text and the cursor where it was left', async () => {
   expect(area().plainText).toBe('one\ntwXo three')
 })
 
+test('the cursor is a place in the text, not in screen cells: wide characters and tabs come back where they were', async () => {
+  for (const [text, at] of [
+    ['日本語です\nok', 3],
+    ['a\tb\tc\td', 5],
+    ['👋🏽 hi', 4],
+  ] as [string, number][]) {
+    const saved: [string, number][] = []
+    const { t, keys } = await open(text, { cursor: at, onQuit: (page, cursor) => saved.push([page, cursor]) })
+    await keys.typeText('|')
+    keys.pressKey('q', { ctrl: true })
+    await settle(t)
+    expect(saved).toEqual([[`${text.slice(0, at)}|${text.slice(at)}`, at + 1]])
+    await setup?.dispose()
+    setup = undefined
+  }
+})
+
 test('the page fills the window, with the status line at the bottom', async () => {
   const { t } = await open('hello')
   const rows = t.captureCharFrame().split('\n')
@@ -199,6 +216,35 @@ test("ctrl+g shows the key help in the page's place, and any key brings the page
   expect(t.captureCharFrame()).not.toContain('save and quit')
   expect(t.captureCharFrame()).toStartWith('page')
   expect(area().plainText).toBe('page')
+})
+
+test('alt+< and alt+> as kitty sends them on a US layout (shift+comma, shift+period) reach the top and bottom', async () => {
+  const { t, keys, area } = await open('first\nlast', { cursor: 5, kitty: true })
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[46:62;4u'))
+  await keys.typeText('Y')
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[44:60;4u'))
+  await keys.typeText('X')
+  await settle(t)
+  expect(area().plainText).toBe('Xfirst\nlastY')
+})
+
+test('a key that arrives with ctrl+g in one read closes the help and types nothing', async () => {
+  const { t, area } = await open('hello', { cursor: 5 })
+  t.renderer.stdin.emit('data', Buffer.from('\x07x'))
+  await settle(t)
+  expect(t.captureCharFrame()).not.toContain('save and quit')
+  expect(area().plainText).toBe('hello')
+})
+
+test('in a short window the help is cut, and the status line stays', async () => {
+  setup = await testRender(<Scratch initial='page' cursor={0} onQuit={() => {}} />, { width: 60, height: 5 })
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  await setup.renderOnce()
+  setup.mockInput.pressKey('g', { ctrl: true })
+  await settle(setup)
+  const rows = setup.captureCharFrame().split('\n')
+  expect(rows[0]).toContain('keys')
+  expect(rows[4]).toStartWith(STATUS.hint)
 })
 
 test('ctrl+q hands the text and the cursor to be saved', async () => {

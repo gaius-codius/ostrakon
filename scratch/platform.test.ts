@@ -8,15 +8,16 @@ import { loadNative, MIN_BUN, platformProblem, UNAVAILABLE } from './platform.ts
 
 const loads = async () => {}
 
-test('runs on Bun 1.3.14 or newer with the native package', async () => {
-  expect(await platformProblem('1.3.14', loads)).toBeUndefined()
+test('runs on Bun 1.4.0 or newer with the native package', async () => {
+  expect(await platformProblem('1.4.0', loads)).toBeUndefined()
   expect(await platformProblem('1.4.5', loads)).toBeUndefined()
   // This machine is a supported platform, with the package installed.
   expect(await platformProblem(Bun.version, loadNative)).toBeUndefined()
 })
 
 test('an older Bun is named', async () => {
-  expect(await platformProblem('1.3.13', loads)).toBe(`it needs Bun ${MIN_BUN} or newer, and this is 1.3.13`)
+  // 1.3.14 runs OpenTUI but can't read the lockfile.
+  expect(await platformProblem('1.3.14', loads)).toBe(`it needs Bun ${MIN_BUN} or newer, and this is 1.3.14`)
 })
 
 test("a native package that doesn't load is named, with the platform", async () => {

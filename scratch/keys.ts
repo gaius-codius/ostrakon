@@ -39,7 +39,8 @@ export const KEY_BINDINGS: KeyBinding[] = [
 
 // alt+< and alt+> as most terminals send them without the kitty keyboard protocol (ESC, then the
 // key): OpenTUI's parser leaves these unnamed, so no binding can match them. The page hands them to
-// the textarea again as the named keys above, so the bindings still decide what they do.
+// the textarea again as the named keys above (app.tsx altKey), so the bindings still decide what
+// they do.
 export const LEGACY_ALT: Record<string, string> = { '\x1b<': '<', '\x1b>': '>' }
 
 // The key help (ctrl+g), in the order a person reaches for them.

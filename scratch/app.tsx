@@ -17,8 +17,34 @@ export const STATUS = {
 // The key help's key column: the widest key in KEY_HELP, and a gap.
 const KEY_COLUMN = Math.max(...KEY_HELP.map(([key]) => key.length)) + 2
 
+// alt+< or alt+> as the terminal sent it, when no binding could match it as is: ESC then the key
+// (LEGACY_ALT), or, through the kitty protocol, the unshifted key with shift (`,` for `<` on a US
+// layout) and the typed character in `sequence`.
+const altKey = (key: KeyEvent) => {
+  if (key.name === '') return LEGACY_ALT[key.raw]
+  if (key.meta && key.name !== key.sequence && (key.sequence === '<' || key.sequence === '>')) return key.sequence
+  return undefined
+}
+
+const graphemes = new Intl.Segmenter()
+
+// OpenTUI's cursorOffset counts screen cells (a wide character is two, a tab its width), which
+// depend on the terminal; the page keeps the cursor as an index into its text instead.
+export const cursorIndex = (a: TextareaRenderable) => a.getTextRange(0, a.cursorOffset).length
+
+// Puts the cursor at a text index: its line, then one move per character before it on that line.
+export const placeCursor = (a: TextareaRenderable, index: number) => {
+  const text = a.plainText
+  const at = Math.max(0, Math.min(index, text.length))
+  const before = text.slice(0, at)
+  const row = before.split('\n').length - 1
+  a.gotoLine(row)
+  for (const _ of graphemes.segment(before.slice(before.lastIndexOf('\n') + 1))) a.moveCursorRight()
+}
+
 export type ScratchProps = {
   initial: string
+  // An index into the text (UTF-16, as JavaScript strings count).
   cursor: number
   // Saves; a thrown error stays on the status line and the page stays open.
   onQuit: (text: string, cursor: number) => void
@@ -27,11 +53,17 @@ export type ScratchProps = {
 export function Scratch({ initial, cursor, onQuit }: ScratchProps) {
   const area = useRef<TextareaRenderable>(null)
   const [help, setHelp] = useState(false)
+  // Read by the key handler: two keys in one read both arrive before React draws the first's change.
+  const helpShown = useRef(false)
+  const showHelp = (on: boolean) => {
+    helpShown.current = on
+    setHelp(on)
+  }
   const [status, setStatus] = useState<string>(STATUS.hint)
 
   // Where the cursor was left, once the text is in.
   useEffect(() => {
-    if (area.current) area.current.cursorOffset = cursor
+    if (area.current) placeCursor(area.current, cursor)
   }, [cursor])
 
   useKeyboard(key => {
@@ -39,17 +71,22 @@ export function Scratch({ initial, cursor, onQuit }: ScratchProps) {
       const a = area.current
       if (!a) return
       try {
-        onQuit(a.plainText, a.cursorOffset)
+        onQuit(a.plainText, cursorIndex(a))
       } catch (e) {
         setStatus(STATUS.failed(e instanceof Error ? e.message : String(e)))
       }
       return
     }
-    // The help closes on any key; ctrl+g opens it.
-    if (help) return setHelp(false)
-    const alt = key.name === '' ? LEGACY_ALT[key.raw] : undefined
-    if (alt) area.current?.handleKeyPress(new KeyEvent({ ...key, name: alt, meta: true }))
-    else if (key.ctrl && key.name === 'g') setHelp(true)
+    // The help closes on any key, which then goes no further; ctrl+g opens it.
+    if (helpShown.current || (key.ctrl && key.name === 'g')) {
+      key.stopPropagation()
+      return showHelp(!helpShown.current)
+    }
+    const alt = altKey(key)
+    if (alt) {
+      key.stopPropagation()
+      area.current?.handleKeyPress(new KeyEvent({ ...key, name: alt, meta: true, shift: false }))
+    }
   })
 
   return (
@@ -70,8 +107,9 @@ export function Scratch({ initial, cursor, onQuit }: ScratchProps) {
       />
       {help && (
         // In the page's place rather than over it: the terminal's own background shows through
-        // a box with no fill, so the page would show through the help.
-        <box style={{ flexGrow: 1 }}>
+        // a box with no fill, so the page would show through the help. A short window cuts the
+        // help, never the status line.
+        <box style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: 0, overflow: 'hidden' }}>
           <box
             title='keys'
             bottomTitle='any key closes this'

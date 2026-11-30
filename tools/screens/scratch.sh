@@ -4,12 +4,15 @@
 # and that the page and cursor were saved; then reopens it and checks the cursor is where it was left.
 # Prints how long the page took to appear each time. Exits 1 on the first check that fails.
 #   tools/screens/scratch.sh
-# Env: SCREENS_DIR (default /tmp/ostrakon-screens): the page folder and the shots go there.
+# Env: SCREENS_DIR (default /tmp/ostrakon-screens): each run makes a scratch.XXXXXX folder there for
+# the page and the shots.
 # Needs: tmux, bun. Uses its own tmux socket, scratch folder and HOME, so it never touches yours.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-R=${SCREENS_DIR:-/tmp/ostrakon-screens}/scratch
-rm -rf "$R" && mkdir -p "$R/page" "$R/home" "$R/shots"
+mkdir -p "${SCREENS_DIR:-/tmp/ostrakon-screens}"
+# A folder of its own each run, so nothing that was there before is touched.
+R=$(mktemp -d "${SCREENS_DIR:-/tmp/ostrakon-screens}/scratch.XXXXXX")
+mkdir -p "$R/page" "$R/home" "$R/shots"
 SOCK=ostrakon-scratch-$$
 T() { tmux -L "$SOCK" "$@"; }
 trap 'T kill-server 2>/dev/null || true' EXIT
@@ -33,7 +36,7 @@ modes() { T display -p -t s '#{alternate_on} #{mouse_any_flag} #{cursor_flag}'; 
 
 # A plain shell in a 60x12 terminal, with the scratch folder and a scratch HOME.
 T new-session -d -s s -x 60 -y 12 \
-  "env -i HOME=$R/home PATH=$PATH TERM=xterm-256color OSTRAKON_SCRATCH_DIR=$R/page PS1='sh> ' bash --norc --noprofile"
+  "$(printf '%q ' env -i "HOME=$R/home" "PATH=$PATH" TERM=xterm-256color "OSTRAKON_SCRATCH_DIR=$R/page" 'PS1=sh> ' bash --norc --noprofile)"
 wait_for 'sh>' >/dev/null
 [ "$(modes)" = "0 0 1" ] || fail "the shell's terminal isn't in its normal state before the test: $(modes)"
 # The first run installs the scratchpad's packages, when they aren't yet; wait it out and time the second.
@@ -95,4 +98,11 @@ wait_for 'sh>' >/dev/null
 [ "$(tail -n 1 "$R/page/scratch.md")" = 'line 4999 with a few more words on itEND' ] \
   || fail "alt+> didn't reach the bottom: $(tail -n 1 "$R/page/scratch.md")"
 echo "  ok: TOP landed at the top, END at the bottom"
+echo "reopen the long page with the cursor saved at the bottom: the bottom is in view"
+printf '{"cursor":%s}\n' "$(wc -m < "$R/page/scratch.md")" > "$R/page/.scratch.state.json"
+T send-keys -t s "$ROOT/bin/ostrakon scratch" Enter
+wait_for 'line 4999 with a few more words on itEND' >/dev/null
+T send-keys -t s C-q
+wait_for 'sh>' >/dev/null
+echo "  ok: the last line is on screen"
 echo "all checks passed"

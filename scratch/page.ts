@@ -1,8 +1,8 @@
 // The scratch page on disk (SPEC §14.3): `scratch.md` and the cursor's `.scratch.state.json`, in a
 // folder of their own, apart from the notes, so neither the folder adapter nor the hub sees them.
 
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 
 export const PAGE = 'scratch.md'
 export const STATE = '.scratch.state.json'
@@ -41,21 +41,42 @@ export const readCursor = (dir: string, text: string) => {
 }
 
 // A temp file in the same folder, then one rename over the old file (SPEC §6.2), so a crash
-// mid-write leaves the old page whole.
+// mid-write leaves the old page whole. A page that is a symlink (into a notes vault, say) is
+// written where it points, so the link stays; the file keeps its permissions, and a new one is
+// the owner's alone (0600).
 const writeAtomic = (dir: string, name: string, data: string) => {
-  mkdirSync(dir, { recursive: true })
-  const tmp = join(dir, `.${name}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+  // The folder too is the owner's alone when it's made here.
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  let path = join(dir, name)
+  let mode = 0o600
   try {
-    writeFileSync(tmp, data)
-    renameSync(tmp, join(dir, name))
+    if (lstatSync(path).isSymbolicLink()) path = realpathSync(path)
+    mode = statSync(path).mode & 0o777
+  } catch (e) {
+    // No file yet (or a link to one that's gone): a new file. Anything else is the write's to report.
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+  try {
+    writeFileSync(tmp, data, { mode })
+    chmodSync(tmp, mode)
+    renameSync(tmp, path)
   } catch (e) {
     rmSync(tmp, { force: true })
     throw e
   }
 }
 
+// The editor holds lines with \n alone. A page saved with CRLF endings throughout keeps them.
+const usesCrlf = (onDisk: string) => onDisk.includes('\r\n') && !/(^|[^\r])\n/.test(onDisk)
+export const forEditor = (onDisk: string) => (usesCrlf(onDisk) ? onDisk.replaceAll('\r\n', '\n') : onDisk)
+const forDisk = (text: string, onDisk: string) => (usesCrlf(onDisk) ? text.replaceAll('\n', '\r\n') : text)
+
 // The page exactly as typed (no front matter, no added newline), then the cursor beside it.
-export const savePage = (dir: string, text: string, cursor: number) => {
-  writeAtomic(dir, PAGE, text)
+// `onDisk` is the page as it was opened: an untouched page isn't written at all, so quitting a
+// window left open never puts back an older page over a newer one saved since.
+export const savePage = (dir: string, text: string, cursor: number, onDisk?: string) => {
+  const page = onDisk === undefined ? text : forDisk(text, onDisk)
+  if (page !== onDisk) writeAtomic(dir, PAGE, page)
   writeAtomic(dir, STATE, `${JSON.stringify({ cursor })}\n`)
 }
