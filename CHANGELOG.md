@@ -32,6 +32,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 - `ostrakon scratch`, `jot`, `pair`, `hub` and `doctor` no longer load a `bunfig.toml` from the folder they're started in.
 - `ostrakon jot` and `ostrakon scratch` refuse a note with a NUL character from every source, not only stdin.
 - `ostrakon jot` and `ostrakon scratch` no longer read a `.env` file in the folder you run them from, so its `OSTRAKON_HUB_URL` can't send your notes to another hub.
+- `ostrakon scratch` no longer keeps half of another editor's save as the conflict copy when that editor (Obsidian, nvim with `backupcopy=yes`) writes the page in place while the scratchpad reads it.
 - In the pane, Enter pressed straight after ↓ or `j` acts on the row the move went to, even when the list scrolls.
 - In the pane, the selected row and the keyboard focus no longer end up a row apart after `g` or another move scrolls a long list, so Enter acts on the row that's highlighted.
 - In the phone app, the project picker and Move to fit above the keyboard, so their projects aren't hidden under it.

@@ -4,6 +4,7 @@
 import {
   chmodSync,
   closeSync,
+  fstatSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -17,7 +18,7 @@ import {
   statSync,
   writeSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 export const PAGE = 'scratch.md'
 export const STATE = '.scratch.state.json'
@@ -43,6 +44,35 @@ export const readPageIfThere = (dir: string) => {
   }
 }
 export const readPage = (dir: string) => readPageIfThere(dir) ?? ''
+
+// The page read through one open file, with its stamp: a page whose size, mtime or ctime differ
+// before and after the read, or whose bytes don't match its size, was being written while we read
+// it (an editor that saves in place truncates, then writes), so it's read again. Still changing
+// after `tries` reads, it's an error: the save waits for its retry rather than act on half a page.
+// Undefined when there's no page. `reading` runs between the first stamp and the read, for tests.
+export type Read = { page: string; stamp: Stamp }
+export const readPageSteady = (dir: string, tries = 3, reading?: (attempt: number) => void): Read | undefined => {
+  for (let attempt = 1; attempt <= tries; attempt += 1) {
+    let fd: number
+    try {
+      fd = openSync(join(dir, PAGE), 'r')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw e
+    }
+    try {
+      const before = fstatSync(fd)
+      reading?.(attempt)
+      const bytes = readFileSync(fd)
+      const after = fstatSync(fd)
+      if (bytes.length === after.size && before.size === after.size && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs)
+        return { page: bytes.toString('utf8'), stamp: { size: after.size, mtimeMs: after.mtimeMs } }
+    } finally {
+      closeSync(fd)
+    }
+  }
+  throw new Error('the page kept changing on disk while reading it')
+}
 
 // The page's size and mtime, through a symlink to the file it names; undefined when there's none.
 export type Stamp = { size: number; mtimeMs: number }
@@ -169,35 +199,77 @@ export const conflictName = (at: Date, n = 1) =>
     .replace(/\.\d+Z$/, 'Z')
     .replaceAll(/[-:]/g, '')}${n > 1 ? `-${n}` : ''}.md`
 
-// A copy of another editor's version of the page next to it (next to the file a symlinked page
-// points to, where that editor sees it), under a name nothing holds yet: a temp file, then a hard
-// link, which never replaces a file that's there. A filesystem without hard links (exFAT, some
-// FUSE mounts) gets an exclusive create instead, which never replaces one either, though a crash
-// mid-write can leave the copy short. Returns its name, or its path when it isn't in `dir`.
+// Puts a conflict copy next to the page (next to the file a symlinked page points to, where that
+// editor sees it) under the first name nothing holds yet: `place` must never replace a file, and
+// throws EEXIST when the name is taken. Returns its name, or its path when it isn't in `dir`.
+const placeConflictCopy = (dir: string, at: Date, place: (path: string) => void) => {
+  const home = dirname(target(join(dir, PAGE)))
+  for (let n = 1; ; n += 1) {
+    const name = conflictName(at, n)
+    const path = join(home, name)
+    try {
+      place(path)
+      syncFolder(home)
+      return home === dir ? name : path
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || n >= 99) throw e
+    }
+  }
+}
+
+// The conflict copy as a hard link to the other editor's file itself, not a copy of its bytes: an
+// editor that saves in place and is still writing when ours goes over the page finishes its write
+// into the copy, so the copy ends up whole rather than as the half we read. Undefined when it
+// can't be linked (no hard links on this filesystem, the page gone since it was read): the caller
+// then writes the bytes it read.
+export const linkConflictCopy = (dir: string, at: Date) => {
+  const file = target(join(dir, PAGE))
+  try {
+    return placeConflictCopy(dir, at, path => linkSync(file, path))
+  } catch {
+    return undefined
+  }
+}
+
+// Gives a linked conflict copy a file of its own, holding what the shared file holds now: for a
+// copy whose page then couldn't be written, so the other editor's next save in place no longer
+// changes the copy too. `copy` is what linkConflictCopy returned.
+export const detachConflictCopy = (dir: string, copy: string) => {
+  const path = isAbsolute(copy) ? copy : join(dir, copy)
+  const home = dirname(path)
+  const tmp = join(home, `.scratch.conflict.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+  try {
+    writeDurably(tmp, readFileSync(path, 'utf8'), 0o600, 'wx')
+    renameSync(tmp, path)
+    syncFolder(home)
+  } catch (e) {
+    rmSync(tmp, { force: true })
+    throw e
+  }
+}
+
+// A copy of another editor's version of the page, from its bytes: a temp file, then a hard link,
+// which never replaces a file that's there. A filesystem without hard links (exFAT, some FUSE
+// mounts) gets an exclusive create instead, which never replaces one either, though a crash
+// mid-write can leave the copy short.
 export const writeConflictCopy = (dir: string, page: string, at: Date) => {
   const home = dirname(target(join(dir, PAGE)))
   const tmp = join(home, `.scratch.conflict.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
   writeDurably(tmp, page, 0o600, 'wx')
   let canLink = true
   try {
-    for (let n = 1; ; n += 1) {
-      const name = conflictName(at, n)
-      const path = join(home, name)
-      try {
-        if (canLink) linkSync(tmp, path)
-        else writeDurably(path, page, 0o600, 'wx')
-        syncFolder(home)
-        return home === dir ? name : path
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code
-        if (canLink && code !== 'EEXIST') {
+    return placeConflictCopy(dir, at, path => {
+      if (canLink) {
+        try {
+          linkSync(tmp, path)
+          return
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw e
           canLink = false
-          n -= 1
-          continue
         }
-        if (code !== 'EEXIST' || n >= 99) throw e
       }
-    }
+      writeDurably(path, page, 0o600, 'wx')
+    })
   } finally {
     rmSync(tmp, { force: true })
   }

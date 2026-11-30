@@ -1,6 +1,21 @@
 // Where the scratch page lives, and how it and the cursor are saved (SPEC §14.3).
 import { afterEach, expect, test } from 'bun:test'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,10 +23,12 @@ import {
   conflictName,
   forDisk,
   forEditor,
+  linkConflictCopy,
   PAGE,
   readCursor,
   readPage,
   readPageIfThere,
+  readPageSteady,
   STATE,
   scratchDir,
   statPage,
@@ -182,4 +199,64 @@ test('a page linked through a chain of links to a missing file is written at the
   expect(lstatSync(join(dir, PAGE)).isSymbolicLink()).toBe(true)
   expect(lstatSync(join(vault, 'alias.md')).isSymbolicLink()).toBe(true)
   expect(readFileSync(join(vault, 'note.md'), 'utf8')).toBe('back')
+})
+
+test('a page that changes while it is read is read again, with the stamp of what was read', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'first half')
+  // An editor saving in place writes its second part during our first read.
+  const attempts: number[] = []
+  const read = readPageSteady(dir, 3, attempt => {
+    attempts.push(attempt)
+    if (attempt === 1) appendFileSync(join(dir, PAGE), ', second half')
+  })
+  // The first read saw the stamp move under it, so a second was made.
+  expect(attempts).toEqual([1, 2])
+  expect(read?.page).toBe('first half, second half')
+  expect(read?.stamp).toEqual(statPage(dir))
+})
+
+test('a page still changing after every read is an error, and a missing page reads as undefined', () => {
+  const dir = temp()
+  expect(readPageSteady(dir)).toBeUndefined()
+  writeFileSync(join(dir, PAGE), 'x')
+  let reads = 0
+  expect(() =>
+    readPageSteady(dir, 3, () => {
+      reads += 1
+      appendFileSync(join(dir, PAGE), 'x')
+    }),
+  ).toThrow(/kept changing/)
+  expect(reads).toBe(3)
+})
+
+test("a linked conflict copy is the other editor's file itself, so a write it hasn't finished ends up in the copy", () => {
+  const dir = temp()
+  const at = new Date('2026-11-30T14:15:02Z')
+  expect(linkConflictCopy(dir, at)).toBeUndefined()
+  // Truncated, then the first part written: the moment a read sees half a page.
+  const fd = openSync(join(dir, PAGE), 'w')
+  try {
+    writeSync(fd, 'first half')
+    expect(linkConflictCopy(dir, at)).toBe('scratch.20261130T141502Z.md')
+    // Ours goes over the page, then the other editor writes its second part.
+    writePage(dir, 'ours')
+    writeSync(fd, ', second half')
+  } finally {
+    closeSync(fd)
+  }
+  expect(readFileSync(join(dir, 'scratch.20261130T141502Z.md'), 'utf8')).toBe('first half, second half')
+  expect(readFileSync(join(dir, PAGE), 'utf8')).toBe('ours')
+  // Never over a file that's there.
+  expect(linkConflictCopy(dir, at)).toBe('scratch.20261130T141502Z-2.md')
+})
+
+test("a symlinked page's linked conflict copy goes next to the file it points to", () => {
+  const dir = temp()
+  const vaultDir = temp()
+  writeFileSync(join(vaultDir, 'inbox.md'), 'theirs')
+  symlinkSync(join(vaultDir, 'inbox.md'), join(dir, PAGE))
+  const at = new Date('2026-11-30T14:15:02Z')
+  expect(linkConflictCopy(dir, at)).toBe(join(vaultDir, 'scratch.20261130T141502Z.md'))
+  expect(readFileSync(join(vaultDir, 'scratch.20261130T141502Z.md'), 'utf8')).toBe('theirs')
 })

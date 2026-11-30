@@ -2,7 +2,21 @@
 // edits from another editor (reload, or a conflict copy), and a read-only window. Real files in a
 // temp folder; the timers are fake, so time moves only when a test says.
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -350,6 +364,153 @@ test('a page that keeps changing under every save is a failed save, so quitting 
   } finally {
     spy.mockRestore()
   }
+})
+
+// An editor that saves in place (truncate, then write: Obsidian, nvim with backupcopy=yes),
+// caught between its two parts.
+test('a page written in two parts with a save between them never becomes a short conflict copy', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { type, advance, disk, copies, events } = setup({ dir })
+  type('!')
+  const fd = openSync(join(dir, PAGE), 'w')
+  try {
+    writeSync(fd, 'their first part')
+    advance(DELAY.save)
+    expect(disk()).toBe('ours!')
+    writeSync(fd, ', and their second')
+  } finally {
+    closeSync(fd)
+  }
+  expect(copies()).toHaveLength(1)
+  expect(readFileSync(join(dir, copies()[0] ?? ''), 'utf8')).toBe('their first part, and their second')
+  expect(events).toEqual([{ kind: 'conflict', copy: copies()[0] ?? '' }])
+})
+
+test('a page that changes while the save reads it is read again, and the copy is the whole of theirs', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { type, advance, disk, copies } = setup({ dir })
+  type('!')
+  outsideWrite(dir, 'their first part')
+  const real = page.readPageSteady
+  // Their second part lands during the save's first read, once.
+  let pending = true
+  const attempts: number[] = []
+  const spy = spyOn(page, 'readPageSteady').mockImplementation((d, tries) =>
+    real(d, tries, attempt => {
+      attempts.push(attempt)
+      if (pending) appendFileSync(join(dir, PAGE), ', and their second')
+      pending = false
+    }),
+  )
+  // Hard links refused, so the copy is made from the bytes read: only reading again makes it whole.
+  const link = spyOn(page, 'linkConflictCopy').mockImplementation(() => undefined)
+  try {
+    advance(DELAY.save)
+  } finally {
+    spy.mockRestore()
+    link.mockRestore()
+  }
+  expect(disk()).toBe('ours!')
+  expect(copies()).toHaveLength(1)
+  expect(readFileSync(join(dir, copies()[0] ?? ''), 'utf8')).toBe('their first part, and their second')
+  // The save's read was made twice (the second after the stamp moved), then the read-back once.
+  expect(attempts).toEqual([1, 2, 1])
+})
+
+test('a linked copy whose page then fails to write gets a file of its own, so their next save in place leaves it alone', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { type, advance, disk, copies } = setup({ dir })
+  type('!')
+  outsideWrite(dir, 'theirs')
+  const failing = spyOn(page, 'writePage').mockImplementation(() => {
+    throw new Error('ENOSPC: no space left on device')
+  })
+  try {
+    advance(DELAY.save)
+  } finally {
+    failing.mockRestore()
+  }
+  expect(copies()).toHaveLength(1)
+  const copy = join(dir, copies()[0] ?? '')
+  expect(statSync(copy).ino).not.toBe(statSync(join(dir, PAGE)).ino)
+  // Their next save, in place through the page.
+  writeFileSync(join(dir, PAGE), 'theirs, saved again')
+  expect(readFileSync(copy, 'utf8')).toBe('theirs')
+  advance(DELAY.retry)
+  expect(disk()).toBe('ours!')
+})
+
+test('a read-back that keeps changing fails the save, and the retry takes the page as ours, not as a clash', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { type, advance, disk, copies, events } = setup({ dir })
+  type('!')
+  const real = page.readPageSteady
+  const write = page.writePage
+  let written = false
+  let throws = 1
+  const writes = spyOn(page, 'writePage').mockImplementation((d, text) => {
+    write(d, text)
+    written = true
+  })
+  // Only the read-back just after our write keeps changing, once.
+  const reads = spyOn(page, 'readPageSteady').mockImplementation((d, tries, reading) => {
+    if (written && throws-- > 0) {
+      throw new Error('the page kept changing on disk while reading it')
+    }
+    return real(d, tries, reading)
+  })
+  try {
+    advance(DELAY.save)
+    expect(events.at(-1)?.kind).toBe('failed')
+    advance(DELAY.retry)
+  } finally {
+    writes.mockRestore()
+    reads.mockRestore()
+  }
+  expect(disk()).toBe('ours!')
+  expect(copies()).toEqual([])
+  expect(events.at(-1)).toEqual({ kind: 'saved' })
+})
+
+test('a page still changing after every read is neither copied nor written over: the save fails, so quitting asks', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { keeper, type, copies, events } = setup({ dir })
+  type('!')
+  outsideWrite(dir, 'theirs')
+  const real = page.readPageSteady
+  const spy = spyOn(page, 'readPageSteady').mockImplementation((d, tries) => real(d, tries, () => appendFileSync(join(dir, PAGE), '.')))
+  try {
+    expect(keeper.finish()).toMatch(/kept changing/)
+  } finally {
+    spy.mockRestore()
+  }
+  expect(readFileSync(join(dir, PAGE), 'utf8')).toBe('theirs...')
+  expect(copies()).toEqual([])
+  expect(events.at(-1)?.kind).toBe('failed')
+})
+
+test('a poll that finds the page still being written leaves the window alone, and the next poll reloads it whole', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { keeper, advance, editor } = setup({ dir })
+  keeper.watch()
+  outsideWrite(dir, 'theirs')
+  const real = page.readPageSteady
+  const spy = spyOn(page, 'readPageSteady').mockImplementation((d, tries) => real(d, tries, () => appendFileSync(join(dir, PAGE), '.')))
+  try {
+    advance(DELAY.poll)
+    expect(editor.value).toBe('ours')
+    expect(editor.replaced).toBe(0)
+  } finally {
+    spy.mockRestore()
+  }
+  advance(DELAY.poll)
+  expect(editor.value).toBe('theirs...')
 })
 
 test('stop leaves no timer running', () => {
