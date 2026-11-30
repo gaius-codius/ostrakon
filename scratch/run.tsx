@@ -4,13 +4,18 @@
 // Every way out (ctrl+q, SIGINT, SIGTERM, SIGHUP, SIGQUIT and the rest below) goes through `exit`:
 // save, give the lock back, restore the terminal, exit 0 (SPEC §14.4). SIGKILL can't be caught.
 
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { type CliRenderer, createCliRenderer } from '@opentui/core'
 import { createRoot } from '@opentui/react'
 
 import { STATUS, Scratch } from './app.tsx'
+import { createCopy } from './clipboard.ts'
+import { killHelpers } from './helper.ts'
 import { createKeeper, type Editor, type KeeperEvent, type Opened, openPage } from './keeper.ts'
 import { takeLock } from './lock.ts'
-import { forEditor, readCursor, scratchDir } from './page.ts'
+import { forEditor, readCursor, STATE, scratchDir } from './page.ts'
 
 // The signals that save and quit: OpenTUI's list. Its own handler only tears the screen down,
 // before any of ours could read the page, and doesn't exit, so the poll would keep a window with
@@ -31,6 +36,7 @@ export const run = async (env: Record<string, string | undefined>, home: string)
     if (exiting) return
     exiting = true
     release()
+    killHelpers()
     // Puts the terminal back: the normal screen, the mouse off, the cursor shown. OpenTUI's exit
     // handler finishes the restore. Awaiting `renderer.closed` before exiting, as its docs suggest,
     // left the next `ostrakon scratch` in the same tmux pane drawing nothing (0.8.4, seen in
@@ -73,6 +79,8 @@ export const run = async (env: Record<string, string | undefined>, home: string)
     readOnly = STATUS.readOnlyNoLock(message(e))
   }
   const text = forEditor(opened.raw ?? '')
+  // No window has kept a cursor here yet: the first run, whose hint mentions Shift+drag.
+  const firstRun = !existsSync(join(dir, STATE))
   // The textarea, once it's mounted; the keeper reads the page through it.
   let editor: Editor | undefined
   let show: (event: KeeperEvent) => void = () => {}
@@ -112,6 +120,8 @@ export const run = async (env: Record<string, string | undefined>, home: string)
       initial={text}
       cursor={readCursor(dir, text)}
       readOnly={readOnly}
+      firstRun={firstRun}
+      copy={createCopy({ env, platform: process.platform, osc: t => renderer?.copyToClipboardOSC52(t) ?? false })}
       onReady={(page, news) => {
         editor = page
         show = news

@@ -3,7 +3,9 @@
 # quits with ctrl+q, and checks that the terminal came back (normal screen, mouse off, cursor shown)
 # and that the page and cursor were saved; then reopens it and checks the cursor is where it was left.
 # Then autosave, a second window opening read-only, an edit from another editor, and SIGTERM, SIGHUP,
-# SIGINT and SIGQUIT each saving and restoring the terminal, and closing the window saving.
+# SIGINT and SIGQUIT each saving and restoring the terminal, and closing the window saving. Undo by
+# word, and copy and cut through a fake wl-copy that leaves a child holding its stdout, as the real
+# one does.
 # Prints how long the page took to appear each time. Exits 1 on the first check that fails.
 #   tools/screens/scratch.sh
 # Env: SCREENS_DIR (default /tmp/ostrakon-screens): each run makes a scratch.XXXXXX folder there for
@@ -14,10 +16,20 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 mkdir -p "${SCREENS_DIR:-/tmp/ostrakon-screens}"
 # A folder of its own each run, so nothing that was there before is touched.
 R=$(mktemp -d "${SCREENS_DIR:-/tmp/ostrakon-screens}/scratch.XXXXXX")
-mkdir -p "$R/page" "$R/home" "$R/shots"
+mkdir -p "$R/page" "$R/home" "$R/shots" "$R/bin"
 SOCK=ostrakon-scratch-$$
-T() { tmux -L "$SOCK" "$@"; }
-trap 'T kill-server 2>/dev/null || true' EXIT
+# No tmux.conf: a set-clipboard there could pass the page's OSC 52 on to the real clipboard.
+T() { tmux -L "$SOCK" -f /dev/null "$@"; }
+# The page's clipboard tool, first on its PATH: writes what it's given to $R/clip ($R/primary for
+# -p), and leaves a child behind holding stdout, as wl-copy does. Never the real clipboard.
+printf '%s\n' '#!/bin/sh' \
+  "if [ \"\$1\" = -p ]; then exec cat > '$R/primary'; fi" \
+  "cat > '$R/clip'" \
+  'sleep 30 &' \
+  "echo \$! >> '$R/children'" > "$R/bin/wl-copy"
+chmod +x "$R/bin/wl-copy"
+stop_children() { if [ -f "$R/children" ]; then xargs kill 2>/dev/null < "$R/children" || true; fi; }
+trap 'T kill-server 2>/dev/null || true; stop_children' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 screen() { T capture-pane -p -t "${1:-s}"; }
 shot() { T capture-pane -e -p -t s > "$R/shots/$1.ans"; echo "  shot $R/shots/$1.ans"; }
@@ -38,10 +50,10 @@ modes() { T display -p -t "${1:-s}" '#{alternate_on} #{mouse_any_flag} #{cursor_
 # The scratchpad running in a session: the shell's child (bin/ostrakon execs bun).
 scratch_pid() { pgrep -P "$(T display -p -t "${1:-s}" '#{pane_pid}')" | head -n 1; }
 page() { cat "$R/page/scratch.md"; }
-# A plain shell in a 60x12 terminal, with the scratch folder and a scratch HOME.
+# A plain shell in a 60x12 terminal, with the scratch folder, a scratch HOME and the fake wl-copy.
 new_shell() {
   T new-session -d -s "$1" -x 60 -y 12 \
-    "$(printf '%q ' env -i "HOME=$R/home" "PATH=$PATH" TERM=xterm-256color "OSTRAKON_SCRATCH_DIR=$R/page" 'PS1=sh> ' bash --norc --noprofile)"
+    "$(printf '%q ' env -i "HOME=$R/home" "PATH=$R/bin:$PATH" WAYLAND_DISPLAY=ostrakon-fake TERM=xterm-256color "OSTRAKON_SCRATCH_DIR=$R/page" 'PS1=sh> ' bash --norc --noprofile)"
   wait_for 'sh>' "$1" >/dev/null
 }
 
@@ -50,6 +62,9 @@ new_shell s
 # The first run installs the scratchpad's packages, when they aren't yet; wait it out and time the second.
 T send-keys -t s "$ROOT/bin/ostrakon scratch" Enter
 wait_for 'ctrl+q quit' >/dev/null
+echo "the first run's hint mentions shift+drag"
+screen | grep -qF 'shift+drag' || fail "no shift+drag on the first run's status line"
+shot first-run
 T send-keys -t s C-q
 wait_for 'sh>' >/dev/null
 T send-keys -t s clear Enter
@@ -57,6 +72,7 @@ T send-keys -t s clear Enter
 echo "open an empty page"
 T send-keys -t s "$ROOT/bin/ostrakon scratch" Enter
 echo "  the page appeared in $(wait_for 'ctrl+q quit') ms"
+if screen | grep -qF 'shift+drag'; then fail "the shift+drag hint shows after the first run"; fi
 [ "$(modes | cut -d' ' -f1,2)" = "1 1" ] || fail "while open, expected the alternate screen and the mouse on: $(modes)"
 T send-keys -t s -l 'first line'
 T send-keys -t s Enter
@@ -125,6 +141,42 @@ wait_for 'sh>' >/dev/null
 [ "$(page)" = $'written by another editor\nsecond' ] || fail "the reload was written over: $(page)"
 [ -d "$R/page/scratch.lock" ] && fail "ctrl+q left scratch.lock behind"
 echo "  ok"
+
+# Waits up to 2 s for the page on disk to be $1.
+page_is() {
+  for _ in $(seq 1 100); do [ "$(page)" = "$1" ] && return 0; sleep 0.02; done
+  fail "$2: the page is '$(page)', want '$1'"
+}
+
+echo "undo by word, then copy and cut through the clipboard tool"
+printf '' > "$R/page/scratch.md"
+T send-keys -t s "$ROOT/bin/ostrakon scratch" Enter
+wait_for 'ctrl+q quit' >/dev/null
+# A key at a time, as a person types: keys sent in one write arrive as one change.
+typed='call the plumber'
+for ((i = 0; i < ${#typed}; i++)); do T send-keys -t s -l "${typed:i:1}"; sleep 0.02; done
+wait_for 'plumber' >/dev/null
+T send-keys -t s C-z
+page_is 'call the ' "ctrl+z didn't take back one word"
+T send-keys -t s C-z
+page_is 'call ' "a second ctrl+z didn't take back the next word"
+T send-keys -t s C-y
+page_is 'call the ' "ctrl+y didn't put the word back"
+T send-keys -t s S-Home C-c
+wait_for 'Copied 9 characters.' >/dev/null
+shot copied
+[ "$(cat "$R/clip")" = 'call the ' ] || fail "wl-copy got '$(cat "$R/clip")'"
+for _ in $(seq 1 50); do [ -f "$R/primary" ] && break; sleep 0.02; done
+[ "$(cat "$R/primary" 2>/dev/null)" = 'call the ' ] || fail "wl-copy -p got '$(cat "$R/primary" 2>/dev/null)'"
+T send-keys -t s C-x
+wait_for 'Cut 9 characters.' >/dev/null
+page_is '' "ctrl+x didn't cut the selection"
+T send-keys -t s C-z
+page_is 'call the ' "one ctrl+z didn't undo the cut"
+T send-keys -t s C-q
+wait_for 'sh>' >/dev/null
+T send-keys -t s clear Enter
+echo "  ok: one word per ctrl+z, the copy reached wl-copy and wl-copy -p, and one ctrl+z undid the cut"
 
 for sig in TERM HUP INT QUIT; do
   echo "SIG$sig saves and restores the terminal"
