@@ -19,7 +19,7 @@ usage: ostrakon <command>
                machine's Tailscale name on port 8443
   jot [--project|-p <name>] <text>
                save a note of yours from outside Claude Code: into this machine's notes, and
-               to the hub at once if one is set up. A note holds at most 8 KB.
+               to the hub at once if one is set up. A note holds at most 64 KB.
                Bind these to a key (README):
                  --ask        ask for it in a desktop prompt
                  --selection  save the text highlighted on the desktop

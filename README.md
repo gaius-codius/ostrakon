@@ -212,7 +212,7 @@ make 2>&1 | tail -5 | ostrakon jot -      # save what comes in on stdin
 - **Where it goes:** this machine's notes folder, so it shows in your sessions here. If the mod has a hub set, the note goes to the hub at once and reaches your phone and other machines within seconds.
 - **Hub down?** The note stays here, and a session sends it to the hub later.
 - **`--project` / `-p`** takes a project your notes already know, by name or key.
-- **`-`** reads the note from stdin and keeps its newlines. A note holds at most 8 KB; longer text is refused.
+- **`-`** reads the note from stdin and keeps its newlines. A note holds at most 64 KB; longer text is refused.
 - **No mod on this machine?** Set `OSTRAKON_HUB_URL` and `OSTRAKON_HUB_TOKEN`. If either is set, both are read from the environment.
 
 ### A quick-note key

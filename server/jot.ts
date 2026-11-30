@@ -26,7 +26,7 @@ const REFUSED = 'the hub refused the token'
 const USAGE = 'usage: ostrakon jot [--project|-p <name>] <text | - | --selection>'
 // The longest note it saves, in bytes: neither this nor the hub caps a note otherwise, and a pasted
 // log would reach every machine and the phone.
-export const MAX_BYTES = 8 * 1024
+export const MAX_BYTES = 64 * 1024
 const TOO_LONG = `too long: a note holds at most ${MAX_BYTES / 1024} KB`
 const PREVIEW = 80
 

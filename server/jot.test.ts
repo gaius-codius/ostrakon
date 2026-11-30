@@ -627,18 +627,18 @@ describe('ostrakon jot -', () => {
     }
   })
 
-  test('refuses input over 8 KB, from stdin or as words, and saves nothing', async () => {
-    const tooLong = { out: [], err: ['ostrakon jot: too long: a note holds at most 8 KB'], code: 1 }
+  test('refuses input over 64 KB, from stdin or as words, and saves nothing', async () => {
+    const tooLong = { out: [], err: ['ostrakon jot: too long: a note holds at most 64 KB'], code: 1 }
     const { home, deps } = setup()
-    expect(MAX_BYTES).toBe(8192)
+    expect(MAX_BYTES).toBe(65536)
     expect(await jot(['-'], piped(deps, 'x'.repeat(MAX_BYTES + 1)))).toEqual(tooLong)
-    // Counted in bytes: 4097 two-byte letters are over.
+    // Counted in bytes: 32769 two-byte letters are over.
     expect(await jot(['-'], piped(deps, 'é'.repeat(MAX_BYTES / 2 + 1)))).toEqual(tooLong)
     expect(await jot(['x'.repeat(MAX_BYTES + 1)], deps)).toEqual(tooLong)
     expect(() => readdirSync(join(home, '.local/share/ostrakon/notes'))).toThrow()
   })
 
-  test('saves exactly 8 KB, with its trailing newline dropped', async () => {
+  test('saves exactly 64 KB, with its trailing newline dropped', async () => {
     const { deps, notes } = setup()
     expect((await jot(['-'], piped(deps, `${'x'.repeat(MAX_BYTES)}\n`))).code).toBe(0)
     expect(notes()[0]?.note.text).toHaveLength(MAX_BYTES)
@@ -659,7 +659,7 @@ describe('ostrakon jot -', () => {
       },
     })
     expect((await readUpTo(endless, MAX_BYTES + 1)).over).toBe(true)
-    expect(pulls).toBeLessThan(20)
+    expect(pulls).toBeLessThan(MAX_BYTES / 1024 + 10)
     expect(await readUpTo(stream('ab', 'c'), 3)).toEqual({ bytes: new Uint8Array([97, 98, 99]), over: false })
   })
 
@@ -817,9 +817,9 @@ printf '%s\\n' "$@"
     expect(run.saved.map(note => note.text)).toEqual(['hunter2'])
   })
 
-  test('refuses a selection over 8 KB, or one that is not text, and says why', () => {
+  test('refuses a selection over 64 KB, or one that is not text, and says why', () => {
     const tooLong = select({ tools: ['xclip'], selected: 'z'.repeat(MAX_BYTES + 1) })
-    expect(tooLong).toMatchObject({ code: 1, shown: 'ostrakon: not saved\ntoo long: a note holds at most 8 KB\n', saved: [] })
+    expect(tooLong).toMatchObject({ code: 1, shown: 'ostrakon: not saved\ntoo long: a note holds at most 64 KB\n', saved: [] })
     const binary = select({ tools: ['xclip'], selected: new Uint8Array([97, 0, 98]) })
     expect(binary).toMatchObject({ code: 1, shown: "ostrakon: not saved\nthat isn't text\n", saved: [] })
   })
@@ -845,7 +845,7 @@ printf '%s\\n' "$@"
 
   test('refuses a very large selection quickly', () => {
     const run = select({ tools: ['xclip'], selected: 'z'.repeat(20 * 1024 * 1024) })
-    expect(run).toMatchObject({ code: 1, shown: 'ostrakon: not saved\ntoo long: a note holds at most 8 KB\n', saved: [] })
+    expect(run).toMatchObject({ code: 1, shown: 'ostrakon: not saved\ntoo long: a note holds at most 64 KB\n', saved: [] })
     expect(run.took).toBeLessThan(3000)
   })
 })
