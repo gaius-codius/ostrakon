@@ -1,7 +1,7 @@
 // Copying (clipboard.ts) and the helper runner (helper.ts), with fake tools on a PATH of their own,
 // so no test reaches the real clipboard.
 import { afterEach, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { copyTools, createCopy } from './clipboard.ts'
@@ -30,10 +30,15 @@ test('a helper that leaves a child holding stdout open is done when it exits, no
 
 test('a helper that never exits is killed after the time given, and says so', async () => {
   const dir = fakeTool('wl-copy', hanging)
-  expect(await runHelper(['wl-copy'], 'x', { PATH: dir }, 200)).toBe("wl-copy didn't finish in 0.2 s")
+  expect(await runHelper(['wl-copy'], 'x', { PATH: dir }, 1000)).toBe("wl-copy didn't finish in 1 s")
+  // The shell writes its pid file a moment after it starts, and the kill lands a moment after the timeout.
+  const waitFor = async (done: () => boolean) => {
+    for (const deadline = Date.now() + 2000; !done() && Date.now() < deadline; ) await Bun.sleep(20)
+  }
+  await waitFor(() => existsSync(join(dir, 'pid')) && readFileSync(join(dir, 'pid'), 'utf8').trim() !== '')
   const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'))
   pids.push(pid)
-  await Bun.sleep(50)
+  await waitFor(() => !alive(pid))
   expect(alive(pid)).toBe(false)
 })
 

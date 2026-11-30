@@ -608,16 +608,18 @@ esac
 echo "== the scratchpad"
 if ! has bun; then
   note "bun not found; ostrakon scratch needs it"
+elif [ "$(printf '%s\n' 1.4.0 "$(bun --version)" | sort -V | head -n 1)" != 1.4.0 ]; then
+  bad "ostrakon scratch needs Bun 1.4.0 or newer, and this is $(bun --version); update Bun (https://bun.sh)"
 elif [ ! -d "$ROOT/scratch/node_modules/@opentui/core" ]; then
   note "its packages aren't installed yet; ostrakon scratch installs them the first time it runs"
-elif why=$(bun "$ROOT/scratch/main.ts" --check 2>&1); then
+elif why=$(bun --config=/dev/null "$ROOT/scratch/main.ts" --check 2>&1); then
   ok "ostrakon scratch can run here (OpenTUI's native package loads)"
 else
   case $(uname -s)-$(uname -m) in
     Linux-x86_64 | Linux-aarch64 | Darwin-x86_64 | Darwin-arm64)
       case $why in
         *'needs Bun'*) bad "ostrakon scratch can't run: $why; update Bun (https://bun.sh)" ;;
-        *) bad "ostrakon scratch can't run: $why. To reinstall its packages: cd $ROOT/scratch && bun install --frozen-lockfile" ;;
+        *) bad "ostrakon scratch can't run: $why. To reinstall its packages: cd $ROOT/scratch && bun install --frozen-lockfile --production" ;;
       esac ;;
     *) note "ostrakon scratch isn't available on this platform: $why" ;;
   esac

@@ -38,7 +38,7 @@
     },
     {
       // The scratchpad runs on OpenTUI, which is 0.x: a minor version can break it, so each
-      // update is a PR of its own, tested by itself (tools/screens/scratch.sh).
+      // update is a PR of its own. Nothing runs tools/screens/scratch.sh for it: run it by hand before merging.
       description: 'OpenTUI: a PR of its own',
       matchManagers: ['bun'],
       matchPackageNames: ['@opentui/**'],

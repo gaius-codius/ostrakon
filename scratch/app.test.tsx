@@ -356,8 +356,10 @@ test('ctrl+q hands the text and the cursor to be saved', async () => {
 
 test('a save that fails on ctrl+q says so and keeps the page open; ctrl+q again quits without saving', async () => {
   const forced: boolean[] = []
+  let clock = 1_000_000
   const { t, keys, area } = await open('keep me', {
     width: 100,
+    now: () => clock,
     onQuit: (_, force) => {
       forced.push(force)
       return force ? undefined : 'EACCES: permission denied'
@@ -367,9 +369,33 @@ test('a save that fails on ctrl+q says so and keeps the page open; ctrl+q again 
   await settle(t)
   expect(t.captureCharFrame()).toContain('Not saved. ctrl+q again quits without saving · EACCES: permission denied')
   expect(area().plainText).toBe('keep me')
+  clock += SEND_REPEAT_MS
   keys.pressKey('q', { ctrl: true })
   await settle(t)
   expect(forced).toEqual([false, true])
+})
+
+test('without the kitty protocol, a ctrl+q held past a failed save never answers the ask', async () => {
+  const forced: boolean[] = []
+  let clock = 1_000_000
+  const { t, keys } = await open('keep me', {
+    width: 100,
+    now: () => clock,
+    onQuit: (_, force) => {
+      forced.push(force)
+      return force ? undefined : 'EACCES: permission denied'
+    },
+  })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  // A legacy terminal's auto-repeat: plain presses, 30 ms apart, with no repeat flag.
+  for (let n = 0; n < 10; n += 1) {
+    clock += 30
+    keys.pressKey('q', { ctrl: true })
+    await settle(t)
+  }
+  expect(forced).toEqual([false])
+  expect(t.captureCharFrame()).toContain('Not saved. ctrl+q again quits without saving')
 })
 
 test('a held ctrl+q (a key repeat) never answers the ask', async () => {

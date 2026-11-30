@@ -188,6 +188,29 @@ describe("the starting folder's project", () => {
     expect(await folderProjectKey(join(repo, 'sub'), gitIn(join(repo, 'sub'), env))).toBe(cc.key)
   })
 
+  test("a send with a NUL is refused with jot's reason, and nothing is saved", async () => {
+    const { deps, saved } = setup()
+    expect(await send('a\u0000b', deps, undefined)).toEqual({ kind: 'refused', why: "that isn't text", sendTo: null })
+    expect(saved()).toEqual([])
+  })
+
+  test('notes settings that cannot be parsed are refused with the file named', async () => {
+    const { deps, saved } = setup()
+    mkdirSync(join(deps.home, '.claude'), { recursive: true })
+    writeFileSync(join(deps.home, '.claude/settings.json'), '{ not json')
+    const result = await send('call the plumber', deps, cc.key)
+    expect(result).toEqual({ kind: 'refused', why: `${join(deps.home, '.claude/settings.json')} isn't valid JSON`, sendTo: null })
+    expect(saved()).toEqual([])
+  })
+
+  test('with no git on the PATH, the folder is its own path and the send still goes through', async () => {
+    const folder = temp()
+    expect(await folderProjectKey(folder, gitIn(folder, { PATH: temp() }))).toBe(`path:${folder}`)
+    const { deps, saved } = setup({ PATH: temp() })
+    expect(await send('call the plumber', deps, `path:${folder}`)).toEqual({ kind: 'saved', saved: 'Saved.', sendTo: null })
+    expect(saved().map(note => note.project)).toEqual([null])
+  })
+
   test('is known only when a note has it, with its label', () => {
     const { deps } = setup()
     expect(knownFolderProject(deps, tools.key)).toEqual({ project: tools, label: 'tools' })

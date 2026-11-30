@@ -172,3 +172,14 @@ test('a folder made for the page is private', () => {
   savePage(dir, 'x', 0)
   expect(statSync(dir).mode & 0o777).toBe(0o700)
 })
+
+test('a page linked through a chain of links to a missing file is written at the end, and every link stays', () => {
+  const dir = temp()
+  const vault = temp()
+  symlinkSync(join(vault, 'alias.md'), join(dir, PAGE))
+  symlinkSync(join(vault, 'note.md'), join(vault, 'alias.md'))
+  writePage(dir, 'back')
+  expect(lstatSync(join(dir, PAGE)).isSymbolicLink()).toBe(true)
+  expect(lstatSync(join(vault, 'alias.md')).isSymbolicLink()).toBe(true)
+  expect(readFileSync(join(vault, 'note.md'), 'utf8')).toBe('back')
+})
