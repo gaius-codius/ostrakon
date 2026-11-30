@@ -10,6 +10,7 @@ import { keepLine, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
 import { type Copy, createCopy } from './clipboard.ts'
 import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { PAUSE_MS } from './history.ts'
+import { KEY_HELP } from './keys.ts'
 import type { SendResult } from './send.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
 
@@ -24,6 +25,7 @@ afterEach(async () => {
 type Open = {
   cursor?: number
   width?: number
+  height?: number
   kitty?: boolean
   readOnly?: string
   firstRun?: boolean
@@ -37,7 +39,7 @@ type Open = {
 }
 const open = async (
   initial = '',
-  { cursor = 0, width = 40, kitty = false, readOnly, firstRun, copy, send, sendTo, now, onQuit = () => undefined }: Open = {},
+  { cursor = 0, width = 40, height = 10, kitty = false, readOnly, firstRun, copy, send, sendTo, now, onQuit = () => undefined }: Open = {},
 ) => {
   const ready: { page?: Editor; show?: (event: KeeperEvent) => void; changes: number; copied: string[] } = { changes: 0, copied: [] }
   setup = await testRender(
@@ -67,7 +69,7 @@ const open = async (
     />,
     {
       width,
-      height: 10,
+      height,
       kittyKeyboard: kitty,
       // As run.tsx sets it up: ctrl+c is the page's copy, and the mouse selects.
       exitOnCtrlC: false,
@@ -299,6 +301,48 @@ test('in a short window the help is cut, and the status line stays', async () =>
   const rows = setup.captureCharFrame().split('\n')
   expect(rows[0]).toContain('keys')
   expect(rows[4]).toStartWith(STATUS.hint)
+})
+
+// The help's rows on screen, from the top: each row that holds a key and what it does, in order.
+const helpRows = (frame: string) => {
+  const rows = frame.split('\n')
+  return KEY_HELP.slice(0, rows.findIndex(row => row.startsWith(STATUS.hint)) - 1).map(([key, what], i) => {
+    const row = rows[i + 1] ?? ''
+    return row.indexOf(key) >= 0 && row.indexOf(what) > row.indexOf(key)
+  })
+}
+
+test('in a short window the help shows its rows in order from the top, and cuts the rest at the bottom', async () => {
+  setup = await testRender(<Scratch initial='page' cursor={0} copy={async () => undefined} onQuit={() => undefined} />, { width: 60, height: 12 })
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  await setup.renderOnce()
+  setup.mockInput.pressKey('g', { ctrl: true })
+  await settle(setup)
+  const frame = setup.captureCharFrame()
+  const rows = frame.split('\n')
+  // The border's top, then one key per row until the window runs out; the status line is last.
+  expect(rows[0]).toContain('keys')
+  expect(helpRows(frame)).toEqual(Array(10).fill(true))
+  expect(rows[11]).toStartWith(STATUS.hint)
+})
+
+test('the help open while the window shrinks and grows again keeps its rows in order, and the status line', async () => {
+  setup = await testRender(<Scratch initial='page' cursor={0} copy={async () => undefined} onQuit={() => undefined} />, { width: 60, height: 24 })
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  await setup.renderOnce()
+  setup.mockInput.pressKey('g', { ctrl: true })
+  await settle(setup)
+  setup.resize(60, 8)
+  await settle(setup)
+  let rows = setup.captureCharFrame().split('\n')
+  expect(helpRows(rows.join('\n'))).toEqual(Array(6).fill(true))
+  expect(rows[7]).toStartWith(STATUS.hint)
+  setup.resize(60, 24)
+  await settle(setup)
+  rows = setup.captureCharFrame().split('\n')
+  expect(rows.join('\n')).toContain('select for the terminal')
+  expect(rows[14]).toContain('any key closes this')
+  expect(rows[23]).toStartWith(STATUS.hint)
 })
 
 test('ctrl+q hands the text and the cursor to be saved', async () => {
@@ -621,7 +665,7 @@ test('a mouse drag takes the cell under the pointer; a selection with the keys s
 })
 
 test('the first run hints that Shift+drag selects for the terminal; the key help lists it', async () => {
-  const { t, keys } = await open('', { width: 100, firstRun: true })
+  const { t, keys } = await open('', { width: 100, height: 20, firstRun: true })
   expect(statusLine(t)).toStartWith(STATUS.hintFirst)
   keys.pressKey('g', { ctrl: true })
   await settle(t)

@@ -391,7 +391,9 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
             title='keys'
             bottomTitle='any key closes this'
             border
-            style={{ flexDirection: 'column', alignSelf: 'flex-start', paddingLeft: 1, paddingRight: 1 }}
+            // Its full height, cut at the bottom by the box around it: a box that shrank would
+            // squeeze rows out of the middle of the list.
+            style={{ flexDirection: 'column', alignSelf: 'flex-start', flexShrink: 0, paddingLeft: 1, paddingRight: 1 }}
           >
             {KEY_HELP.map(([key, what]) => (
               <text key={key}>
