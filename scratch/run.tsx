@@ -22,6 +22,10 @@ import { forEditor, readCursor, STATE, scratchDir } from './page.ts'
 // no screen holding the lock: the scratchpad takes them all from it.
 const QUIT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGABRT', 'SIGPIPE', 'SIGBUS'] as const
 
+// Set to 1, holds autosave off: tools/screens/scratch.sh only, so its signal steps can't race the
+// 500 ms autosave. Not for people: without autosave a crash loses everything since the last quit.
+export const AUTOSAVE_OFF = 'OSTRAKON_SCRATCH_AUTOSAVE_OFF'
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export const run = async (env: Record<string, string | undefined>, home: string) => {
@@ -88,6 +92,7 @@ export const run = async (env: Record<string, string | undefined>, home: string)
     dir,
     opened,
     readOnly: readOnly !== undefined,
+    autosave: env[AUTOSAVE_OFF] !== '1',
     report: event => show(event),
     editor: {
       text: () => editor?.text() ?? text,

@@ -54,12 +54,15 @@ type Options = {
   timers?: Timers
   // The wall clock: conflict copies' names, and how recent a file's mtime is.
   now?: () => Date
+  // False holds autosave off, so only quitting (ctrl+q, a signal) writes typing: for
+  // tools/screens/scratch.sh, whose signal steps prove the signal's save (run.tsx, AUTOSAVE_OFF).
+  autosave?: boolean
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const sameStamp = (a: Stamp | undefined, b: Stamp | undefined) => a?.size === b?.size && a?.mtimeMs === b?.mtimeMs
 
-export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = realTimers, now = () => new Date() }: Options) => {
+export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = realTimers, now = () => new Date(), autosave = true }: Options) => {
   // What's on disk as last read or written: its bytes, its stamp, and its text as the editor holds
   // it. The page has unsaved changes while the editor's text differs from `base`; undefined means
   // the disk has nothing we hold (the file went), so any text is unsaved.
@@ -197,7 +200,7 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
   return {
     // The editor's text changed.
     changed: () => {
-      if (readOnly) return
+      if (readOnly || !autosave) return
       start('save', DELAY.save, save)
       if (!timer.saveAtMost) start('saveAtMost', DELAY.saveAtMost, save)
     },

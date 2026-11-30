@@ -181,13 +181,16 @@ echo "  ok: one word per ctrl+z, the copy reached wl-copy and wl-copy -p, and on
 for sig in TERM HUP INT QUIT; do
   echo "SIG$sig saves and restores the terminal"
   printf '' > "$R/page/scratch.md"
-  T send-keys -t s "$ROOT/bin/ostrakon scratch" Enter
+  # Autosave held off (run.tsx, AUTOSAVE_OFF), so only the signal's save can write the page: a
+  # loaded machine can't make autosave win the race.
+  T send-keys -t s "OSTRAKON_SCRATCH_AUTOSAVE_OFF=1 $ROOT/bin/ostrakon scratch" Enter
   wait_for 'ctrl+q quit' >/dev/null
   T send-keys -t s -l "before SIG$sig"
   wait_for "before SIG$sig" >/dev/null
-  # At once, well inside the 500 ms autosave, and checked: only the signal's save can write it.
+  # Longer than autosave's second at most, and checked: a page on disk now came from autosave.
+  sleep 1.2
   pid=$(scratch_pid)
-  [ -z "$(page)" ] || fail "autosave wrote the page before SIG$sig was sent, so this run proves nothing; run it again"
+  [ -z "$(page)" ] || fail "autosave wrote the page before SIG$sig with autosave held off: $(page)"
   kill -s "$sig" "$pid"
   wait_for 'sh>' >/dev/null
   sleep 0.2
