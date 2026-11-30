@@ -10,6 +10,7 @@ import { keepLine, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
 import { type Copy, createCopy } from './clipboard.ts'
 import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { PAUSE_MS } from './history.ts'
+import { KEY_HELP } from './keys.ts'
 import type { SendResult } from './send.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
 
@@ -24,6 +25,7 @@ afterEach(async () => {
 type Open = {
   cursor?: number
   width?: number
+  height?: number
   kitty?: boolean
   readOnly?: string
   firstRun?: boolean
@@ -37,7 +39,7 @@ type Open = {
 }
 const open = async (
   initial = '',
-  { cursor = 0, width = 40, kitty = false, readOnly, firstRun, copy, send, sendTo, now, onQuit = () => undefined }: Open = {},
+  { cursor = 0, width = 40, height = 10, kitty = false, readOnly, firstRun, copy, send, sendTo, now, onQuit = () => undefined }: Open = {},
 ) => {
   const ready: { page?: Editor; show?: (event: KeeperEvent) => void; changes: number; copied: string[] } = { changes: 0, copied: [] }
   setup = await testRender(
@@ -67,7 +69,7 @@ const open = async (
     />,
     {
       width,
-      height: 10,
+      height,
       kittyKeyboard: kitty,
       // As run.tsx sets it up: ctrl+c is the page's copy, and the mouse selects.
       exitOnCtrlC: false,
@@ -299,6 +301,25 @@ test('in a short window the help is cut, and the status line stays', async () =>
   const rows = setup.captureCharFrame().split('\n')
   expect(rows[0]).toContain('keys')
   expect(rows[4]).toStartWith(STATUS.hint)
+})
+
+test('in a short window the help shows its rows in order from the top, and cuts the rest at the bottom', async () => {
+  setup = await testRender(<Scratch initial='page' cursor={0} copy={async () => undefined} onQuit={() => undefined} />, { width: 60, height: 12 })
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  await setup.renderOnce()
+  setup.mockInput.pressKey('g', { ctrl: true })
+  await settle(setup)
+  const rows = setup.captureCharFrame().split('\n')
+  // The border's top, then one key per row until the window runs out; the status line is last.
+  expect(rows[0]).toContain('keys')
+  const shown = rows.slice(1, 11).map(row =>
+    row
+      .slice(2)
+      .replace(/ *│ *$/, '')
+      .split(/ {2,}/),
+  )
+  expect(shown).toEqual(KEY_HELP.slice(0, 10))
+  expect(rows[11]).toStartWith(STATUS.hint)
 })
 
 test('ctrl+q hands the text and the cursor to be saved', async () => {
@@ -621,7 +642,7 @@ test('a mouse drag takes the cell under the pointer; a selection with the keys s
 })
 
 test('the first run hints that Shift+drag selects for the terminal; the key help lists it', async () => {
-  const { t, keys } = await open('', { width: 100, firstRun: true })
+  const { t, keys } = await open('', { width: 100, height: 20, firstRun: true })
   expect(statusLine(t)).toStartWith(STATUS.hintFirst)
   keys.pressKey('g', { ctrl: true })
   await settle(t)
