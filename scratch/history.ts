@@ -25,6 +25,11 @@ export const diffOf = (a: string, b: string, cursor = b.length) => {
 
 const apply = (text: string, at: number, removed: string, inserted: string) => text.slice(0, at) + inserted + text.slice(at + removed.length)
 
+// A copy of a slice that doesn't hold on to the string it came from. A slice of a page that was
+// built by joining strings keeps the whole page alive: 500 five-letter steps on a 400 KB page held
+// ~200 MB until each was copied.
+const own = (s: string): string => JSON.parse(JSON.stringify(s))
+
 export type Restore = { text: string; cursor: number }
 
 export const createHistory = (initial: string, cursor = 0, now: () => number = Date.now) => {
@@ -42,7 +47,8 @@ export const createHistory = (initial: string, cursor = 0, now: () => number = D
   const seal = () => {
     openKind = undefined
     if (base === last) return
-    undos.push({ ...diffOf(base, last, lastCursor), cursorBefore: baseCursor, cursorAfter: lastCursor })
+    const d = diffOf(base, last, lastCursor)
+    undos.push({ at: d.at, removed: own(d.removed), inserted: own(d.inserted), cursorBefore: baseCursor, cursorAfter: lastCursor })
     if (undos.length > MAX_STEPS) undos.shift()
     base = last
     baseCursor = lastCursor

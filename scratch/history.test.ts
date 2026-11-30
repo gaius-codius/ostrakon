@@ -1,5 +1,6 @@
 // The page's own undo (history.ts), driven as the textarea drives it: one change per key.
 import { expect, test } from 'bun:test'
+import { heapStats } from 'bun:jsc'
 
 import { createHistory, diffOf, MAX_STEPS, PAUSE_MS } from './history.ts'
 
@@ -163,6 +164,23 @@ test('memory stays bounded on a large page: 500 steps, kept as diffs', () => {
   expect(p.history.held).toBe(MAX_STEPS * 2)
   for (let i = 0; i < MAX_STEPS; i++) p.undo()
   expect(p.text).toBe('w '.repeat(100) + big)
+})
+
+test('memory stays bounded on a large page, measured: 500 steps on 400 KB grow the heap by well under 20 MB', () => {
+  let text = 'x'.repeat(400 * 1024)
+  Bun.gc(true)
+  const before = heapStats().heapSize
+  const history = createHistory(text, 0, () => 0)
+  let at = 0
+  // Each edit builds the page anew by joining, as typing does, so a kept slice would hold it.
+  for (let i = 0; i < MAX_STEPS + 100; i++) {
+    text = text.slice(0, at) + 'word ' + text.slice(at)
+    at += 5
+    history.change(text, at, true)
+  }
+  Bun.gc(true)
+  expect(history.steps).toBe(MAX_STEPS)
+  expect(heapStats().heapSize - before).toBeLessThan(20 * 1024 * 1024)
 })
 
 test('diffOf finds the change, and puts an ambiguous one at the cursor', () => {
