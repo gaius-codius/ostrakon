@@ -34,6 +34,26 @@ jobs:
       - run: bun test
         working-directory: server
 
+  # The terminal scratchpad (scratch/, SPEC §14): its type-check and tests, OpenTUI's test renderer
+  # included. The runner is linux-x64, a platform OpenTUI ships a native package for.
+  # Twice: on the oldest Bun it supports (scratch/platform.ts MIN_BUN), and the newest.
+  scratch-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        bun: ["1.4.0", latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ matrix.bun }}
+      - run: bun install --frozen-lockfile && bun run typecheck
+        working-directory: scratch
+      - run: bun test
+        working-directory: scratch
+
   # tools/check-names.sh, then claude plugin validate and claude plugin test, on the Claude Code
   # version bin/tested-with names.
   # The binary is npm's linux-x64 (glibc) package, run unmodified; SHA256 is that tarball's, so

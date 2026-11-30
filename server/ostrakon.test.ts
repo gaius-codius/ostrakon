@@ -1,7 +1,7 @@
 // `ostrakon hub` (bin/ostrakon): what reaches the hub from the env file and from your shell. A
 // stub `bun` prints the environment it was started with instead of running the hub.
 import { afterEach, expect, test } from 'bun:test'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -37,4 +37,54 @@ test("takes the filing tokens from the env file only, never your shell's", () =>
 test('reads the env file as systemd and doctor do: the last line for a key wins, spaces and quotes dropped', () => {
   const file = 'HUB_TOKEN=t\nGH_TOKEN=ghp_old\nGH_TOKEN=github_pat_new\nCLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-hub"  \n'
   expect(hub(file, {})).toEqual(['CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-hub', 'GH_TOKEN=github_pat_new', 'HUB_TOKEN=t'])
+})
+
+// `ostrakon scratch`: its packages are installed the first time, and again only when an update
+// changes scratch/bun.lock. Run from a copy of the command with a stub `bun` that logs its calls.
+const scratch = (root: string, installFails = false, bunVersion = '1.4.5') => {
+  const run = Bun.spawnSync(['bash', join(root, 'bin/ostrakon'), 'scratch', '--x'], {
+    cwd: root,
+    env: {
+      HOME: root,
+      PATH: `${join(root, 'stubs')}:/usr/bin:/bin`,
+      LOG: join(root, 'calls'),
+      BUN_VERSION: bunVersion,
+      ...(installFails ? { FAIL_INSTALL: '1' } : {}),
+    },
+  })
+  const calls = existsSync(join(root, 'calls')) ? readFileSync(join(root, 'calls'), 'utf8').trim().split('\n').filter(Boolean) : []
+  rmSync(join(root, 'calls'), { force: true })
+  return { code: run.exitCode, err: run.stderr.toString(), calls }
+}
+
+test('scratch installs its packages the first time, and again only when the lock changes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ostrakon-test-'))
+  dirs.push(root)
+  for (const dir of ['bin', 'scratch', 'stubs']) mkdirSync(join(root, dir))
+  cpSync(join(import.meta.dir, '../bin/ostrakon'), join(root, 'bin/ostrakon'))
+  writeFileSync(join(root, 'scratch/bun.lock'), 'lock 1\n')
+  // install makes node_modules, as bun does; anything else is the scratchpad itself.
+  writeFileSync(
+    join(root, 'stubs/bun'),
+    '#!/usr/bin/env bash\n[ "$1" = --version ] && { echo "$BUN_VERSION"; exit; }\necho "bun $* in $(basename "$PWD")" >> "$LOG"\nif [ "$1" = install ]; then [ -z "$FAIL_INSTALL" ] || exit 1; mkdir -p node_modules; fi\n',
+  )
+  chmodSync(join(root, 'stubs/bun'), 0o755)
+  const main = `bun ${join(root, 'scratch/main.ts')} --x in ${root.split('/').pop()}`
+
+  // A Bun too old for the scratchpad is named before anything is installed.
+  const old = scratch(root, false, '1.3.14')
+  expect(old.code).toBe(1)
+  expect(old.calls).toEqual([])
+  expect(old.err).toBe("ostrakon: the scratchpad isn't available on this platform: it needs Bun 1.4.0 or newer, and this is 1.3.14\n")
+
+  const failed = scratch(root, true)
+  expect(failed.code).toBe(1)
+  expect(failed.calls).toEqual(['bun install --frozen-lockfile --production --silent in scratch'])
+  expect(failed.err).toContain("couldn't install the scratchpad's packages")
+
+  expect(scratch(root).calls).toEqual(['bun install --frozen-lockfile --production --silent in scratch', main])
+  expect(scratch(root).calls).toEqual([main])
+  writeFileSync(join(root, 'scratch/bun.lock'), 'lock 2\n')
+  expect(scratch(root).calls).toEqual(['bun install --frozen-lockfile --production --silent in scratch', main])
+  expect(scratch(root).calls).toEqual([main])
 })

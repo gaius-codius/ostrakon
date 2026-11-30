@@ -25,6 +25,8 @@ usage: ostrakon <command>
                  --selection  save the text highlighted on the desktop
   jot [--project|-p <name>] -
                save what comes in on stdin: cmd | ostrakon jot -
+  scratch      open the scratch page: a plain-text page in the terminal (ctrl+g keys,
+               ctrl+q save and quit). Needs Linux or macOS
   hub          run the hub in the foreground
   update       update this checkout (newest release, or pull its branch) and restart the
                hub if it's installed; --release / --main to switch (update.sh)
@@ -57,6 +59,26 @@ load_env() {
   done
 }
 
+# The scratchpad's packages (scratch/package.json): installed the first time it runs, and again when
+# an update changes scratch/bun.lock. node_modules/.ostrakon-lock is the lock they were installed from.
+scratch_packages() {
+  local dir=$ROOT/scratch
+  cmp -s "$dir/bun.lock" "$dir/node_modules/.ostrakon-lock" && return 0
+  # Before installing: an older Bun may not read the lock, and would fail with the wrong reason.
+  local have min=1.4.0  # scratch/platform.ts MIN_BUN
+  have=$(bun --version)
+  if [ "$(printf '%s\n' "$min" "$have" | sort -V | head -n 1)" != "$min" ]; then
+    echo "ostrakon: the scratchpad isn't available on this platform: it needs Bun $min or newer, and this is $have" >&2
+    exit 1
+  fi
+  echo "ostrakon: installing the scratchpad's packages (once)" >&2
+  if ! (cd "$dir" && bun install --frozen-lockfile --production --silent) >&2; then
+    echo "ostrakon: couldn't install the scratchpad's packages; to try again: cd $dir && bun install --frozen-lockfile --production" >&2
+    exit 1
+  fi
+  cp "$dir/bun.lock" "$dir/node_modules/.ostrakon-lock"
+}
+
 need_bun() { command -v bun >/dev/null || { echo "ostrakon: needs Bun (https://bun.sh)" >&2; exit 1; }; }
 
 case ${1:-help} in
@@ -78,6 +100,7 @@ case ${1:-help} in
       esac
     done
     need_bun; exec bun "$ROOT/server/jot.ts" jot "$@" ;;
+  scratch) shift; need_bun; scratch_packages; exec bun "$ROOT/scratch/main.ts" "$@" ;;
   # The hub files issues only with the tokens in $ENV_FILE, never ones your shell exports for
   # your own use (SPEC §9.2 Filing).
   hub) shift; need_bun; unset GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; load_env filing; exec bun "$ROOT/server/hub.ts" "$@" ;;
