@@ -521,7 +521,7 @@ ostrakon/
 - A plugin may import its own files, but `import()` is not allowed.
 - A `.claude-plugin/marketplace.json` at the repo root would make it installable with `/plugin install ostrakon --marketplace gaius-codius/ostrakon`.
 
-**Built:** the storage core, the launcher pane, the Pocket band and `sent` tracking, the hub with the phone app and hub adapter, harvest, the folder adapter, and the scratchpad (open, edit, quit, saving as you type, the lock, undo, copy, send). **Not built:** the git adapter, Notion, and the scratchpad's launch key in the README (#163).
+**Built:** the storage core, the launcher pane, the Pocket band and `sent` tracking, the hub with the phone app and hub adapter, harvest, the folder adapter, and the scratchpad (open, edit, quit, saving as you type, the lock, undo, copy, send, and its launch key in the README). **Not built:** the git adapter and Notion.
 
 ## 12. Verification
 - **Static checks:** `tools/check.sh` runs `claude plugin validate plugin/`, the type-check, `claude plugin test plugin/`, the hub's `bun test`, the scratchpad's type-check and `bun test` (§14.12) and `tools/check-design.ts` (DESIGN.md against the code, §11 of it for the changelog rules). Type-checking needs `plugin/.claude-plugin/types/`, which the engine writes when it loads the mod.
@@ -550,8 +550,6 @@ Counting `ctrl+x s` as two keystrokes.
 
 A free-form page in the terminal for thinking in plain text. Any line or selection can be sent to ostrakon as a note. The page belongs to the scratchpad. Only what you send becomes a note.
 
-**Built so far:** opening, editing and quitting the page (§14.2, §14.3, the moves in §14.8, §14.9), autosave and saving on signals (§14.4), the lock and edits from outside (§14.5), sending (§14.6), copying (§14.7) and undo (§14.8).
-
 ### 14.1 Jobs
 
 1. **Open and write at once.** Bound to a key, the page appears with the cursor where you left it, in under 300 ms.
@@ -562,10 +560,10 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 
 - `ostrakon scratch` opens the page. There's one page in v1.
 - Code: `scratch/` at the repo root, with its own `package.json` (like `server/`), run by `bin/ostrakon` with Bun. Dependencies: `@opentui/core` and `@opentui/react`, pinned to an exact version, and `react`.
-- The first run installs its packages (`bun install --frozen-lockfile` in `scratch/`), and so does the first run after an update changes `scratch/bun.lock`. `scratch/node_modules/.ostrakon-lock` is a copy of the lock they were installed from.
+- The first run installs its packages (`bun install --frozen-lockfile --production` in `scratch/`), and so does the first run after an update changes `scratch/bun.lock`. `scratch/node_modules/.ostrakon-lock` is a copy of the lock they were installed from.
 - It needs Bun 1.4.0 or newer (OpenTUI needs 1.3.14, and `scratch/bun.lock`, lockfile version 2, needs 1.4.0 to install), and OpenTUI's native package for the platform (Linux x64/arm64, macOS). Without them, `ostrakon scratch` says the scratchpad isn't available on this platform, says why, and exits 1. The check runs before anything loads OpenTUI's renderer (`scratch/platform.ts`); `bin/ostrakon` checks the Bun version before installing too, since an older Bun fails on the lock with the wrong reason. Nothing else in ostrakon depends on it.
 - `ostrakon doctor` checks that the native package loads (`bun scratch/main.ts --check`). It's a problem to fix on a platform OpenTUI builds for, and a note on any other.
-- Launching from a key is the desktop's job. The README will give a Hyprland special-workspace bind (Hyprland calls this a "scratchpad"), plus a line for other desktops (#163).
+- Launching from a key is the desktop's job. The README ("A quick-launch key") gives a Hyprland special-workspace bind (Hyprland calls this a "scratchpad") in `hyprland.conf` and Lua (`hyprland.lua`, Omarchy's `bindings.lua`) forms, after a line for any desktop. The page opens when the special workspace is created empty, so the key shows the same window again, and opens a new one after `ctrl+q` closes it. A page already open in another window opens read-only there (§14.5).
 
 ### 14.3 The page
 
@@ -625,7 +623,7 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 - `ctrl+c` with no selection does nothing, and the status line says `Nothing selected.` It never quits.
 - `ctrl+x` cuts: it copies, then deletes the selection, as one undo step. The text goes at once; if the copy then fails, the status line says `⚠ Not copied. ctrl+z puts the text back · <why>`, or only `⚠ Couldn't copy: <why>` when something has changed the text since, so one `ctrl+z` no longer would. A read-only page copies on `ctrl+x` and keeps the text.
 - Paste comes from the terminal: its paste key sends bracketed paste, and the app takes multi-line text as typed. The app has no paste key of its own in v1.
-- Holding Shift while dragging hands the mouse back to the terminal in most terminals. On the first run (no cursor kept in `.scratch.state.json` yet) the hint ends with `shift+drag selects for the terminal`, last so a narrow window cuts it rather than `ctrl+q`. The key help lists it every time.
+- Holding Shift while dragging hands the mouse back to the terminal in most terminals. On the first run (no `.scratch.state.json` yet) the hint adds `shift+drag selects for the terminal` after `ctrl+q quit`, then where a send goes (§14.6), so a narrow window cuts those rather than `ctrl+q`. The key help lists it every time.
 
 ### 14.8 Keys
 
@@ -643,7 +641,7 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
 | Shift + any move | Extend the selection |
 | `Enter` | New line (OpenTUI's default is submit; overridden) |
 | `ctrl+q` | Save and quit |
-| `ctrl+g` | Show the key help in the page's place; any key brings the page back |
+| `ctrl+g` | Show the key help in the page's place; any other key brings the page back (`ctrl+q` still quits) |
 
 - **Selection** with the keys is the text between its two ends, as in an editor (OpenTUI's `selectionOccupancy: boundary`). OpenTUI's default also takes the character under the far end, so a word selected with `ctrl+shift+→` came with the next word's first letter.
 - **A mouse drag** takes the cell under the pointer too, as a terminal's selection does: dragging from the `a` to the second `a` of `alpha` selects `alpha`. OpenTUI reads the occupancy when the selection is read, not when it's made, so the page switches to `cell` on a left-button press and back to `boundary` after the next key that reaches the textarea (`ctrl+c` and `ctrl+x` don't). After, so typing over a drag replaces all of it.
@@ -662,7 +660,7 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
 ### 14.9 Look
 
 - Uses the pane's tokens from `plugin/src/ui/look.ts` (colours, glyphs, the shard). The terminal's own background, with no fill.
-- Layout: the page fills the window. One status line at the bottom shows the last result (sent, copied, saved, error) or the key hint, and the project a send would go to. Built so far: the hint (`✎ scratch · ctrl+g keys · ctrl+q quit`, dim), `⚠ Couldn't save: <why>` in the terminal's red while saves fail, `Saved.` once one works again, the read-only and reload lines of §14.5, `Changed on disk too. That version is in <copy>.`, the send lines of §14.6, and the copy lines of §14.7. `Saved.`, the reload line, `Copied …`, `Cut …`, `Nothing selected.`, `Nothing to send.` and a send's `Saved…` with no hub message give way to the hint after 3 s; the others stay until the next news.
+- Layout: the page fills the window. One status line at the bottom shows the last result (sent, copied, saved, error) or the key hint, and the project a send would go to. Its lines: the hint (`✎ scratch · ctrl+g keys · ctrl+q quit`, dim), `⚠ Couldn't save: <why>` in the terminal's red while saves fail, `Saved.` once one works again, the read-only and reload lines of §14.5, `Changed on disk too. That version is in <copy>.`, the send lines of §14.6, and the copy lines of §14.7. `Saved.`, the reload line, `Copied …`, `Cut …`, `Nothing selected.`, `Nothing to send.` and a send's `Saved…` with no hub message give way to the hint after 3 s; the others stay until the next news.
 - The key help takes the page's place rather than drawing over it: a box with no fill shows what's under it, and the page keeps the terminal's own background.
 - Soft wrap at word boundaries (`wrapMode: word`). Wrapping is visual only; the file keeps its lines.
 - Copy rules from CONTRIBUTING apply: short and literal. For example "Saved to cc.", "Copied 19 characters.", "Read-only: open in another window."
