@@ -85,7 +85,8 @@ export const cells = (text: string) => {
 // 64 KB note needs only its first few hundred (#191).
 // It segments the text in growing pieces, since segmenting even lazily first reads it all. Each
 // piece's last cluster may run on past it, so the next piece starts there; the clusters before it
-// are final, as a break depends only on what comes before it and the next character.
+// are final, as a break depends only on what comes before it and the next character. So a piece
+// never ends inside a surrogate pair, where the next character would be half of one.
 function* clusters(text: string): Generator<string> {
   if (!segmenter) {
     yield* text
@@ -95,7 +96,8 @@ function* clusters(text: string): Generator<string> {
   for (let size = 256; at < text.length; size *= 2) {
     // Never between a surrogate pair: half a character would end the cluster before it.
     const cutAt = Math.min(text.length, at + size)
-    const end = cutAt < text.length && /[\uD800-\uDBFF]/.test(text[cutAt - 1] ?? '') ? cutAt + 1 : cutAt
+    const isPair = /[\uD800-\uDBFF]/.test(text[cutAt - 1] ?? '') && /[\uDC00-\uDFFF]/.test(text[cutAt] ?? '')
+    const end = isPair ? cutAt + 1 : cutAt
     let last = ''
     let lastAt = at
     for (const part of segmenter.segment(text.slice(at, end))) {
@@ -111,8 +113,12 @@ function* clusters(text: string): Generator<string> {
   }
 }
 
-// Whether `text` takes more than `width` cells, read only as far as that's known.
+// Printable ASCII and tabs: a cell a character, each its own cluster.
+const PLAIN = /^[\t\x20-\x7E]*$/
+// Whether `text` takes more than `width` cells, read only as far as that's known. Plain text
+// skips the segmenter: a preview of short words asks this once a word.
 const isWider = (text: string, width: number) => {
+  if (PLAIN.test(text.length > width ? text.slice(0, Math.max(0, width) + 1) : text)) return text.length > width
   let used = 0
   for (const cluster of clusters(text)) {
     used += clusterCells(cluster)
@@ -143,11 +149,12 @@ export const cut = (text: string, width: number) => {
   return text
 }
 
-// cut(oneLine(text), width), reading the text's lines only until the cut is known: a row shows
-// a few dozen cells of a note that may hold 64 KB (#191).
-export const cutLine = (text: string, width: number) => {
+// cut(lead + oneLine(text), width), reading the text's lines only until the cut is known: a row
+// shows a few dozen cells of a note that may hold 64 KB (#191).
+export const cutLine = (text: string, width: number, lead = '') => {
   let joined = ''
   let isPast = false
+  let measured = 0
   let at = 0
   while (at <= text.length && !isPast) {
     const end = text.indexOf('\n', at)
@@ -156,9 +163,13 @@ export const cutLine = (text: string, width: number) => {
     at = stop + 1
     if (line === '') continue
     joined = joined === '' ? line : `${joined} ${line}`
-    isPast = isWider(joined, width)
+    // Measured again only once the text has doubled, so many short lines (of zero-width marks,
+    // say) cost what one pass over them does. Joining past the cut changes nothing it keeps.
+    if (joined.length < 2 * measured) continue
+    measured = joined.length
+    isPast = isWider(lead + joined, width)
   }
-  return cut(joined, width)
+  return cut(lead + joined, width)
 }
 
 // Wraps at spaces to `width` cells; a word wider than a line breaks between clusters. With a
@@ -822,13 +833,16 @@ export const sheetOmits = (line: Line | undefined, picks = 0) =>
 // A status cut to `room` cells, keeping its ` · 3 queued` (a mirror's long path goes first). A
 // refusal with no room for some of its reason after `hub refused: ` drops that lead: in a narrow
 // pane `too long` matters more, and the colour already says it's a problem (#192).
+// Cells the reason keeps beside the lead, its … apart.
 const REASON_MIN = 8
 const cutStatus = (text: string, room: number) => {
   if (cells(text) <= room) return text
   const queued = / · \d+ queued$/.exec(text)?.[0] ?? ''
   const lead = /^\S+ refused: /.exec(text)?.[0] ?? ''
   const left = room - cells(queued)
-  const said = lead !== '' && left - cells(lead) < REASON_MIN ? text.slice(lead.length) : text
+  // A reason shorter than REASON_MIN needs only its own cells.
+  const reason = cells(text.slice(lead.length, text.length - queued.length))
+  const said = lead !== '' && left - cells(lead) - 1 < Math.min(REASON_MIN, reason) ? text.slice(lead.length) : text
   if (queued === '' || left < 4) return cut(said, room)
   return `${cut(said.slice(0, -queued.length), left)}${queued}`
 }

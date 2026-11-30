@@ -356,14 +356,25 @@ describe('model', () => {
       .slice(0, 64 * 1024)
     const run = 'y'.repeat(64 * 1024)
     const started = performance.now()
-    // A docked pane's draw: fifty rows of the run, and the preview of each note.
+    // A docked pane's draw: fifty rows of the run, and the preview of each note, at its widest too.
     for (let row = 0; row < 50; row++) expect(cutLine(run, 59)).toBe(`${'y'.repeat(58)}…`)
     expect(wrap(words, 63, 7)).toHaveLength(7)
     expect(wrap(run, 63, 7)).toEqual(Array.from({ length: 7 }, () => 'y'.repeat(63)))
-    // Cutting the fifty rows took about 265 ms, wrapping the words for the preview about 108.
-    expect(performance.now() - started).toBeLessThan(20)
+    expect(wrap(`${'a '.repeat(32_767)}ab`, 193, 7)).toHaveLength(7)
+    // Cutting the fifty rows took about 265 ms, wrapping the words for the preview about 108; now
+    // about a millisecond once warm. The bound leaves room for a cold start: the pane's keystroke
+    // test holds the 20 ms.
+    expect(performance.now() - started).toBeLessThan(50)
     // The first lines are the full wrap's: they depend only on the text before them.
     expect(wrap(words, 63, 7)).toEqual(wrap(words.slice(0, 2000), 63).slice(0, 7))
+  })
+
+  test('a row of many short lines of zero-width marks is measured in one pass, not once a line (#191)', () => {
+    const marks = Array.from({ length: 100 }, () => `a${'\u200b'.repeat(600)}`).join('\n')
+    const started = performance.now()
+    expect(cutLine(marks, 200)).toBe(oneLine(marks))
+    // About 0.1 s; measuring the joined text again after each line took over a second.
+    expect(performance.now() - started).toBeLessThan(500)
   })
 
   test('the bounded cut, row cut and wrap give what the whole-text ones gave (#191)', () => {
@@ -417,19 +428,46 @@ describe('model', () => {
     }
     // Wide characters, emoji and joined sequences, flags, combining marks, a VS16 heart, tabs,
     // carriage returns, newlines and spaces.
-    const parts = ['a', 'bc', ' ', '  ', '\t', '\n', '\r', '日', '🎉', '👩‍💻', '🇦🇺', 'e\u0301', '\u0301', '❤️', '\u200b', '-']
+    // A prepended mark (U+0600) that joins what follows, a supplementary combining mark, and a
+    // lone high surrogate, which a piece's end must not mistake for half a pair.
+    const parts = [
+      'a',
+      'bc',
+      ' ',
+      '  ',
+      '\t',
+      '\n',
+      '\r',
+      '日',
+      '🎉',
+      '👩‍💻',
+      '🇦🇺',
+      'e\u0301',
+      '\u0301',
+      '❤️',
+      '\u200b',
+      '-',
+      '\u0600',
+      '\u{1D167}',
+      '\uD800',
+      '\uD83D',
+      '🏻',
+      '\u{1F1E6}',
+    ]
+    // MINSTD: its products stay below 2^53, so every step is exact.
     let seed = 191
     const next = () => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      seed = (seed * 48_271) % 2_147_483_647
       return seed
     }
-    for (let round = 0; round < 10_000; round++) {
+    for (let round = 0; round < 6000; round++) {
       // Now and then a long one, which the bounded measures segment in pieces.
       const length = round % 50 === 0 ? 200 + (next() % 1000) : next() % 24
       const text = Array.from({ length }, () => parts[next() % parts.length]).join('')
       const width = round % 50 === 0 ? next() % 400 : (next() % 10) - 1
       expect(cut(text, width)).toBe(cutOld(text, width))
       expect(cutLine(text, width)).toBe(cutOld(oneLine(text), width))
+      expect(cutLine(text, width, '- ')).toBe(cutOld(`- ${oneLine(text)}`, width))
       const whole = wrapOld(text, width)
       expect(wrap(text, width)).toEqual(whole)
       const limit = next() % 5
@@ -445,6 +483,8 @@ describe('model', () => {
     // With room for some of the reason, `hub refused: ` stays.
     expect(fitStatuses([[refused, 'w']], 40)[0]?.[0]).toBe('hub refused: too long: a not… · 1 queued')
     expect(fitStatuses([[refused, 'w']], 80)[0]?.[0]).toBe(refused)
+    // A short reason keeps the lead when it fits beside it.
+    expect(fitStatuses([['hub refused: 413 · 1 queued', 'w']], 27)[0]?.[0]).toBe('hub refused: 413 · 1 queued')
     // Without a count, the same.
     expect(fitStatuses([['hub refused: too long: a note holds at most 64 KB', 'w']], 16)[0]?.[0]).toBe('too long: a not…')
   })

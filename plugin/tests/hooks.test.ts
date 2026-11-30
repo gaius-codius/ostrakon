@@ -1964,8 +1964,9 @@ test('a note of one 70 KB run with no spaces opens the pane at once, its row cut
   await ui.unmount()
 })
 
-// The quickest of several keystrokes that land on each of three notes, after a warm-up round:
-// j, j, k, k walks down to the third and back.
+// The middle time of the keystrokes that land on each of three notes, after a warm-up round: j, j,
+// k, k walks down to the third and back. The middle one, so a pause the engine takes (a garbage
+// collection) doesn't fail it, but most keystrokes have to be quick.
 const keystrokes = async ($: Engine, on: Parameters<typeof startSession>[1], notes: [string, string, string]) => {
   const dir = new MemDir()
   for (const [i, text] of notes.entries()) put(dir, `01JA7K2M3Q9X4ZB6C8D0EFGH0${i + 1}`, text, CC, 10 + i)
@@ -1973,27 +1974,26 @@ const keystrokes = async ($: Engine, on: Parameters<typeof startSession>[1], not
   await run($, 'jot', '')
   const ui = await mountPane($)
   await ui.input({ key: 'q', text: '', kind: 'submit' })
-  const quickest = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]
+  const times: number[][] = [[], [], []]
   const landing = [1, 2, 1, 0]
-  for (let round = 0; round < 5; round++) {
+  for (let round = 0; round < 6; round++) {
     for (const [i, key] of ['key-j', 'key-j', 'key-k', 'key-k'].entries()) {
       const started = performance.now()
       await ui.press({ key })
       const took = performance.now() - started
-      const at = landing[i] ?? 0
-      if (round > 0) quickest[at] = Math.min(quickest[at] ?? took, took)
+      if (round > 0) times[landing[i] ?? 0]?.push(took)
     }
   }
   await ui.unmount()
-  return quickest
+  return times.map(each => [...each].sort((x, y) => x - y)[Math.floor(each.length / 2)] ?? Number.POSITIVE_INFINITY)
 }
 
 test('a 64 KB note of words or of one unbroken run draws each keystroke in under 20 ms (#191)', async ($, on) => {
   const words = Array.from({ length: 12_000 }, (_, i) => `word${i % 10}`)
     .join(' ')
     .slice(0, 64 * 1024)
-  const quickest = await keystrokes($, on, [words, 'y'.repeat(64 * 1024), 'a short note'])
+  const middle = await keystrokes($, on, [words, 'y'.repeat(64 * 1024), 'a short note'])
   // Wrapping the whole note for its preview took about 70 ms a keystroke, and cutting each long row
   // from its whole text about 300 ms. Now about 3 to 5 ms, as over short notes.
-  for (const took of quickest) expect(took).toBeLessThan(20)
+  for (const took of middle) expect(took).toBeLessThan(20)
 })

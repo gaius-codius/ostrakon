@@ -781,9 +781,12 @@ const Bundle = ({ el, view, handlers, rows }: { el: E; view: PaneView; handlers:
   const others = view.bundle.filter(note => note.project !== null && note.project.key !== view.ctx.current.key)
   const fromOthers = [...new Set(others.map(note => labelOf(view.ctx, note.project)))]
   const { room, hasHeaderGap, hasIntroGap, hasSendGap } = bundleFit(rows, view.bundle.length, view.isInline)
-  const lines = view.bundle.map(
-    note =>
-      `- ${note.project !== null && note.project.key !== view.ctx.current.key ? `[${labelOf(view.ctx, note.project)}] ` : ''}${cutLine(note.text, view.width)}`,
+  const lines = view.bundle.map(note =>
+    cutLine(
+      note.text,
+      view.width - 2,
+      `- ${note.project !== null && note.project.key !== view.ctx.current.key ? `[${labelOf(view.ctx, note.project)}] ` : ''}`,
+    ),
   )
   const shown = lines.length > room ? [...lines.slice(0, room - 1), `${GLYPH.more} and ${lines.length - room + 1} more`] : lines
   return (
