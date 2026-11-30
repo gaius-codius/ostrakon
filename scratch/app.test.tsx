@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { RGBA, type TextareaRenderable } from '@opentui/core'
 import { testRender } from '@opentui/react/test-utils'
 
-import { keepLine, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
+import { keepLine, readOnlyStatus, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
 import { type Copy, createCopy } from './clipboard.ts'
 import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { PAUSE_MS } from './history.ts'
@@ -479,6 +479,25 @@ test('typing reports each change to the keeper', async () => {
   await keys.typeText('abc')
   await settle(t)
   expect(ready.changes - before).toBe(3)
+})
+
+test("read-only on a lock whose owner can't be confirmed alive: the status line names the lock", async () => {
+  const lock = '/home/me/.local/share/ostrakon/scratch/scratch.lock'
+  const here = readOnlyStatus({ host: 'box', isHere: true, lock }, '/home/me')
+  expect(here).toBe('Read-only: open in another window? If not, remove ~/.local/share/ostrakon/scratch/scratch.lock')
+  expect(readOnlyStatus({ host: 'old-name', isHere: false, lock }, '/home/me')).toBe(
+    'Read-only: open on old-name? If not, remove ~/.local/share/ostrakon/scratch/scratch.lock',
+  )
+  // Outside the home folder, or a home that only shares a prefix, the path stays whole.
+  expect(readOnlyStatus({ host: 'box', isHere: true, lock: '/srv/pad/scratch.lock' }, '/home/me')).toEndWith(' /srv/pad/scratch.lock')
+  expect(readOnlyStatus({ host: 'box', isHere: true, lock }, '/home/m')).toEndWith(` ${lock}`)
+  const { t } = await open('one', { width: 120, readOnly: here })
+  expect(t.captureCharFrame().split('\n')[9]).toStartWith(here)
+})
+
+test('read-only on a lock whose owner is confirmed running: the lock goes unnamed', () => {
+  expect(readOnlyStatus({ host: 'box', isHere: true }, '/home/me')).toBe(STATUS.readOnlyHere)
+  expect(readOnlyStatus({ host: 'there', isHere: false }, '/home/me')).toBe(STATUS.readOnlyOn('there'))
 })
 
 test('read-only: says so on the status line, takes moves but no typing, Enter, deleting or paste', async () => {

@@ -67,22 +67,30 @@ test('a reused pid (running, but started at another time) is not the owner: the 
   expect(taken.isOwner).toBe(true)
 })
 
-test("an owner that can't be looked up, or one on another machine, keeps the lock", async () => {
+test("an owner that can't be looked up, or one on another machine, keeps the lock, which is named", async () => {
   const dir = temp()
+  const lock = join(dir, LOCK)
   await takeLock(dir, self(10, world({ 10: { isRunning: true, started: 'a' } })))
   // pid 10 unknown to this lookup: a failed lookup is never "gone".
-  expect((await takeLock(dir, self(11, world({})))).isOwner).toBe(false)
+  expect(await takeLock(dir, self(11, world({})))).toEqual({ isOwner: false, holder: { host: 'here', isHere: true, lock } })
   expect(
-    (
-      await takeLock(
-        dir,
-        self(11, async () => Promise.reject(new Error('ps'))),
-      )
-    ).isOwner,
-  ).toBe(false)
-  // Another host's pid 10 says nothing about this one's.
+    await takeLock(
+      dir,
+      self(11, async () => Promise.reject(new Error('ps'))),
+    ),
+  ).toEqual({ isOwner: false, holder: { host: 'here', isHere: true, lock } })
+  // Another host's pid 10 says nothing about this one's (the host name may have changed since).
   const elsewhere = await takeLock(dir, self(11, world({ 10: { isRunning: false } }), 'there'))
-  expect(elsewhere).toEqual({ isOwner: false, holder: { host: 'here', isHere: false } })
+  expect(elsewhere).toEqual({ isOwner: false, holder: { host: 'here', isHere: false, lock } })
+})
+
+test('a young lock with no owner file is in use: not named', async () => {
+  const dir = temp()
+  mkdirSync(join(dir, LOCK))
+  expect(await takeLock(dir, self(11, world({ 11: { isRunning: true, started: 'b' } })))).toEqual({
+    isOwner: false,
+    holder: { host: 'here', isHere: true },
+  })
 })
 
 test('an owner with no start time is taken over only once its pid is confirmed gone', async () => {
@@ -90,7 +98,11 @@ test('an owner with no start time is taken over only once its pid is confirmed g
   // Its own lookup failed when it took the lock, so it wrote no start time.
   await takeLock(dir, self(10, world({})))
   expect(ownerFile(dir)).toMatch(/ 10 here \n$/)
-  expect((await takeLock(dir, self(11, world({ 10: { isRunning: true, started: 'x' } })))).isOwner).toBe(false)
+  // Its pid running may be it or a reuse: the lock is kept, and named.
+  expect(await takeLock(dir, self(11, world({ 10: { isRunning: true, started: 'x' } })))).toEqual({
+    isOwner: false,
+    holder: { host: 'here', isHere: true, lock: join(dir, LOCK) },
+  })
   expect((await takeLock(dir, self(11, world({ 10: { isRunning: false } })))).isOwner).toBe(true)
 })
 
