@@ -953,15 +953,36 @@ test("ctrl+q while a cut's copy runs asks once the copy fails; ctrl+q again quit
   keys.pressArrow('right', { ctrl: true, shift: true })
   keys.pressKey('x', { ctrl: true })
   keys.pressKey('q', { ctrl: true })
+  // The copy fails a while after ctrl+q, and the ask shows then.
+  clock += SEND_REPEAT_MS / 2
   answer[0]?.('wl-copy exited 1')
   await settle(t)
   expect(quits).toEqual([])
   expect(statusLine(t)).toStartWith(STATUS.quitCutLost('wl-copy exited 1'))
-  // A held ctrl+q doesn't answer the ask.
+  // A held ctrl+q doesn't answer the ask: presses 30 ms apart.
+  clock += SEND_REPEAT_MS / 2 - 30
   keys.pressKey('q', { ctrl: true })
   await settle(t)
   expect(quits).toEqual([])
+  // A fresh press answers it, however soon after the ask showed.
   clock += SEND_REPEAT_MS
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('a fresh ctrl+q answers the cut ask that showed on its own, even soon after it showed', async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  let clock = 1_000_000
+  const { t, keys } = await open('alpha beta', { width: 100, copy, onQuit, now: () => clock })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  clock += 1000
+  answer[0]?.('wl-copy exited 1')
+  await settle(t)
+  clock += 100
   keys.pressKey('q', { ctrl: true })
   await settle(t)
   expect(quits).toEqual([false])

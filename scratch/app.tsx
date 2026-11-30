@@ -219,7 +219,10 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   const cutAsked = useRef(false)
   // ctrl+q came while a cut's copy ran: quit once it answers.
   const quitWaiting = useRef(false)
-  const quitAskedAt = useRef(0)
+  // The last ctrl+q press: without the kitty protocol a held key has no repeat flag, so a press this
+  // soon after the last one is that key held, and never answers an ask, even one that came later on
+  // its own (a cut's copy failing while ctrl+q waited).
+  const lastQuitAt = useRef(Number.NEGATIVE_INFINITY)
   // News replaces an ask on the status line, so the ask's ctrl+q no longer quits.
   const disarm = () => {
     quitArmed.current = false
@@ -275,7 +278,7 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       }
       if (quitWaiting.current && cutsCopying.current === 0) {
         quitWaiting.current = false
-        quit((now ?? Date.now)())
+        quit()
       }
     }
     // A copy that throws still answers: a ctrl+q waiting on it would otherwise wait for ever.
@@ -296,7 +299,7 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
 
   // ctrl+q: waits for a cut's copy, asks about cut text no clipboard has, then saves and quits, or
   // asks again when the save fails.
-  const quit = (at: number) => {
+  const quit = () => {
     if (!quitArmed.current && !cutAsked.current) {
       if (cutsCopying.current > 0) {
         quitWaiting.current = true
@@ -305,7 +308,6 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       const ask = cutAsk()
       if (ask) {
         cutAsked.current = true
-        quitAskedAt.current = at
         return say(ask, false)
       }
     }
@@ -316,7 +318,6 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
     const why = onQuit(force)
     if (why !== undefined) {
       quitArmed.current = true
-      quitAskedAt.current = at
       say({ text: STATUS.quitAnyway(why), tone: 'problem' }, false)
     }
   }
@@ -385,8 +386,10 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       // held key has no repeat flag, so a press this soon after the ask counts as the same one held.
       if (key.repeated || quitWaiting.current) return
       const at = (now ?? Date.now)()
-      if ((quitArmed.current || cutAsked.current) && at - quitAskedAt.current < SEND_REPEAT_MS) return
-      return quit(at)
+      const held = at - lastQuitAt.current < SEND_REPEAT_MS
+      lastQuitAt.current = at
+      if ((quitArmed.current || cutAsked.current) && held) return
+      return quit()
     }
     // Any other key answers no to an ask, and stops a quit waiting on a cut's copy.
     disarm()
