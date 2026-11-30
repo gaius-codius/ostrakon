@@ -1,0 +1,218 @@
+// Keeps the page on disk (SPEC §14.4, §14.5): saves 500 ms after the last change (and at least once
+// a second while typing goes on), retries a failed save every 5 s, and polls the file every 2 s for
+// edits made in another editor. Neither side of a clash is ever lost: before any write the disk is
+// checked, and another editor's version is copied aside before ours goes over it.
+
+import { forDisk, forEditor, readPageIfThere, type Stamp, statPage, writeConflictCopy, writeCursor, writePage } from './page.ts'
+
+export const DELAY = {
+  // After the last change.
+  save: 500,
+  // After the first unsaved change, however long typing goes on.
+  saveAtMost: 1000,
+  retry: 5000,
+  poll: 2000,
+  // A file changed this recently is read again on each poll whatever its stamp: a second write in
+  // one mtime tick (coarse on some filesystems) with the same size would go unseen (§6.4).
+  recent: 3000,
+} as const
+
+export type Timers = { after: (ms: number, run: () => void) => () => void }
+export const realTimers: Timers = {
+  after: (ms, run) => {
+    const timer = setTimeout(run, ms)
+    return () => clearTimeout(timer)
+  },
+}
+
+// The page as the window holds it.
+export type Editor = {
+  text: () => string
+  // An index into the text.
+  cursor: () => number
+  // Puts another editor's version in, keeping the cursor's line where it can.
+  replace: (text: string) => void
+}
+
+// What the status line says about the page.
+export type KeeperEvent = { kind: 'failed'; why: string } | { kind: 'saved' } | { kind: 'reloaded' } | { kind: 'conflict'; copy: string }
+
+// The page as it was opened: the stamp is taken before the read, so a write between the two shows
+// as a change on the first poll rather than going unseen.
+export type Opened = { raw: string | undefined; stamp: Stamp | undefined }
+export const openPage = (dir: string): Opened => {
+  const stamp = statPage(dir)
+  return { raw: readPageIfThere(dir), stamp }
+}
+
+type Options = {
+  dir: string
+  opened: Opened
+  editor: Editor
+  readOnly: boolean
+  report: (event: KeeperEvent) => void
+  timers?: Timers
+  // The wall clock: conflict copies' names, and how recent a file's mtime is.
+  now?: () => Date
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const sameStamp = (a: Stamp | undefined, b: Stamp | undefined) => a?.size === b?.size && a?.mtimeMs === b?.mtimeMs
+
+export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = realTimers, now = () => new Date() }: Options) => {
+  // What's on disk as last read or written: its bytes, its stamp, and its text as the editor holds
+  // it. The page has unsaved changes while the editor's text differs from `base`; undefined means
+  // the disk has nothing we hold (the file went), so any text is unsaved.
+  let raw = opened.raw ?? ''
+  let stamp = opened.stamp
+  let base: string | undefined = forEditor(raw)
+  let failing: string | undefined
+
+  const timer: Record<'save' | 'saveAtMost' | 'retry' | 'poll', (() => void) | undefined> = {
+    save: undefined,
+    saveAtMost: undefined,
+    retry: undefined,
+    poll: undefined,
+  }
+  const cancel = (name: keyof typeof timer) => {
+    timer[name]?.()
+    timer[name] = undefined
+  }
+  const start = (name: keyof typeof timer, ms: number, run: () => void) => {
+    cancel(name)
+    timer[name] = timers.after(ms, () => {
+      timer[name] = undefined
+      run()
+    })
+  }
+
+  // Whether the disk may hold something we haven't read: another stamp, or a recent mtime.
+  const mayHaveChanged = (current: Stamp | undefined) =>
+    !sameStamp(current, stamp) || (current !== undefined && now().getTime() - current.mtimeMs < DELAY.recent)
+
+  const reload = (theirs: string, theirStamp: Stamp | undefined) => {
+    const text = forEditor(theirs)
+    // Set first: the editor reports the replace as a change, which must find nothing unsaved.
+    raw = theirs
+    stamp = theirStamp
+    base = text
+    editor.replace(text)
+    report({ kind: 'reloaded' })
+  }
+
+  // Writes the editor's text if it has unsaved changes, after checking the disk: another editor's
+  // version is reloaded when we have nothing unsaved, and copied aside before ours goes over it
+  // when we do. True when the page on disk now holds what the editor does.
+  const save = (): boolean => {
+    cancel('save')
+    cancel('saveAtMost')
+    if (readOnly) return true
+    const text = editor.text()
+    try {
+      let copy: string | undefined
+      const current = statPage(dir)
+      if (mayHaveChanged(current)) {
+        const theirs = readPageIfThere(dir)
+        if (theirs === undefined) {
+          stamp = undefined
+          if (base !== undefined && base !== '') base = undefined
+        } else if (theirs === raw) {
+          stamp = current
+        } else if (text === base) {
+          reload(theirs, current)
+          return true
+        } else {
+          copy = writeConflictCopy(dir, theirs, now())
+        }
+      }
+      if (text !== base) {
+        const page = forDisk(text, raw)
+        writePage(dir, page)
+        raw = page
+        const written = statPage(dir)
+        // Another writer between our rename and the stat: the page stays unsaved, so the next save
+        // copies their version aside rather than dropping either.
+        if (readPageIfThere(dir) === page) {
+          base = text
+          stamp = written
+        } else {
+          stamp = undefined
+          start('save', DELAY.save, save)
+        }
+        try {
+          writeCursor(dir, editor.cursor())
+        } catch {
+          // The cursor isn't text: a failed write of it loses nothing.
+        }
+      }
+      if (copy) report({ kind: 'conflict', copy })
+      if (failing !== undefined) {
+        failing = undefined
+        cancel('retry')
+        if (!copy) report({ kind: 'saved' })
+      }
+      return true
+    } catch (e) {
+      failing = message(e)
+      report({ kind: 'failed', why: failing })
+      if (!timer.retry) start('retry', DELAY.retry, save)
+      return false
+    }
+  }
+
+  // Another editor's change: reloaded when we have nothing unsaved, else ours is saved over it
+  // and theirs copied aside. A page removed from disk is written again from the window.
+  const poll = () => {
+    try {
+      const current = statPage(dir)
+      if (!mayHaveChanged(current)) return
+      const theirs = readPageIfThere(dir)
+      if (theirs === undefined) {
+        stamp = undefined
+        if (readOnly || editor.text() === '') return
+        base = undefined
+        save()
+        return
+      }
+      if (theirs === raw) {
+        stamp = current
+        return
+      }
+      if (readOnly || editor.text() === base) reload(theirs, current)
+      else save()
+    } catch {
+      // Unreadable for now (a permission change mid-edit): the next save reports it.
+    } finally {
+      start('poll', DELAY.poll, poll)
+    }
+  }
+
+  return {
+    // The editor's text changed.
+    changed: () => {
+      if (readOnly) return
+      start('save', DELAY.save, save)
+      if (!timer.saveAtMost) start('saveAtMost', DELAY.saveAtMost, save)
+    },
+    // Starts polling for other editors' changes.
+    watch: () => start('poll', DELAY.poll, poll),
+    // Saves now, for quitting: undefined once the page and cursor are on disk, else why not. A
+    // read-only window writes nothing, the cursor included: it's the other window's.
+    finish: (): string | undefined => {
+      if (readOnly) return undefined
+      if (!save()) return failing
+      try {
+        writeCursor(dir, editor.cursor())
+      } catch {}
+      return undefined
+    },
+    stop: () => {
+      for (const name of Object.keys(timer) as (keyof typeof timer)[]) cancel(name)
+    },
+    // For tests.
+    save,
+    poll,
+  }
+}
+
+export type Keeper = ReturnType<typeof createKeeper>

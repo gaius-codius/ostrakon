@@ -1,7 +1,7 @@
 // The scratch page on disk (SPEC §14.3): `scratch.md` and the cursor's `.scratch.state.json`, in a
 // folder of their own, apart from the notes, so neither the folder adapter nor the hub sees them.
 
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
 export const PAGE = 'scratch.md'
@@ -17,13 +17,26 @@ export const scratchDir = (env: Env, home: string) => {
   return join(data, 'ostrakon', 'scratch')
 }
 
-// The page as it was saved, or empty when there's none yet. Any other failure (a folder in its
-// place, no permission) is thrown: opening an empty page over one that exists would lose it on quit.
-export const readPage = (dir: string) => {
+// The page as it is on disk, or undefined when there's none. Any other failure (a folder in its
+// place, no permission) is thrown: opening an empty page over one that exists would lose it.
+export const readPageIfThere = (dir: string) => {
   try {
     return readFileSync(join(dir, PAGE), 'utf8')
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return ''
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw e
+  }
+}
+export const readPage = (dir: string) => readPageIfThere(dir) ?? ''
+
+// The page's size and mtime, through a symlink to the file it names; undefined when there's none.
+export type Stamp = { size: number; mtimeMs: number }
+export const statPage = (dir: string): Stamp | undefined => {
+  try {
+    const { size, mtimeMs } = statSync(join(dir, PAGE))
+    return { size, mtimeMs }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw e
   }
 }
@@ -70,13 +83,38 @@ const writeAtomic = (dir: string, name: string, data: string) => {
 // The editor holds lines with \n alone. A page saved with CRLF endings throughout keeps them.
 const usesCrlf = (onDisk: string) => onDisk.includes('\r\n') && !/(^|[^\r])\n/.test(onDisk)
 export const forEditor = (onDisk: string) => (usesCrlf(onDisk) ? onDisk.replaceAll('\r\n', '\n') : onDisk)
-const forDisk = (text: string, onDisk: string) => (usesCrlf(onDisk) ? text.replaceAll('\n', '\r\n') : text)
+// The text as it goes to disk, in the line endings of the page last read or written.
+export const forDisk = (text: string, onDisk: string) => (usesCrlf(onDisk) ? text.replaceAll('\n', '\r\n') : text)
 
-// The page exactly as typed (no front matter, no added newline), then the cursor beside it.
-// `onDisk` is the page as it was opened: an untouched page isn't written at all, so quitting a
-// window left open never puts back an older page over a newer one saved since.
-export const savePage = (dir: string, text: string, cursor: number, onDisk?: string) => {
-  const page = onDisk === undefined ? text : forDisk(text, onDisk)
-  if (page !== onDisk) writeAtomic(dir, PAGE, page)
-  writeAtomic(dir, STATE, `${JSON.stringify({ cursor })}\n`)
+// The page exactly as given (no front matter, no added newline).
+export const writePage = (dir: string, page: string) => writeAtomic(dir, PAGE, page)
+
+// Where the cursor was left, beside the page.
+export const writeCursor = (dir: string, cursor: number) => writeAtomic(dir, STATE, `${JSON.stringify({ cursor })}\n`)
+
+// `scratch.20261130T141502Z.md`: a UTC stamp with no colons, which some sync tools refuse.
+export const conflictName = (at: Date, n = 1) =>
+  `scratch.${at
+    .toISOString()
+    .replace(/\.\d+Z$/, 'Z')
+    .replaceAll(/[-:]/g, '')}${n > 1 ? `-${n}` : ''}.md`
+
+// A copy of another editor's version of the page next to it, under a name nothing holds yet: a
+// temp file, then a hard link, which never replaces a file that's there. Returns the name.
+export const writeConflictCopy = (dir: string, page: string, at: Date) => {
+  const tmp = join(dir, `.scratch.conflict.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+  writeFileSync(tmp, page, { mode: 0o600 })
+  try {
+    for (let n = 1; ; n += 1) {
+      const name = conflictName(at, n)
+      try {
+        linkSync(tmp, join(dir, name))
+        return name
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || n >= 99) throw e
+      }
+    }
+  } finally {
+    rmSync(tmp, { force: true })
+  }
 }

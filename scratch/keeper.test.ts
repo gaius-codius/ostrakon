@@ -1,0 +1,256 @@
+// Keeping the page on disk (SPEC §14.4, §14.5): autosave timing, a failing save and its retries,
+// edits from another editor (reload, or a conflict copy), and a read-only window. Real files in a
+// temp folder; the timers are fake, so time moves only when a test says.
+import { afterEach, expect, test } from 'bun:test'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { createKeeper, DELAY, type KeeperEvent, openPage, type Timers } from './keeper.ts'
+import { PAGE, STATE } from './page.ts'
+
+const dirs: string[] = []
+afterEach(() => {
+  for (const dir of dirs.splice(0)) {
+    chmodSync(dir, 0o700)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+const temp = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ostrakon-scratch-keep-'))
+  dirs.push(dir)
+  return dir
+}
+
+const fakeTimers = () => {
+  let now = 0
+  const queue: { at: number; run: () => void }[] = []
+  const timers: Timers = {
+    after: (ms, run) => {
+      const entry = { at: now + ms, run }
+      queue.push(entry)
+      return () => {
+        const i = queue.indexOf(entry)
+        if (i >= 0) queue.splice(i, 1)
+      }
+    },
+  }
+  const advance = (ms: number) => {
+    const end = now + ms
+    for (;;) {
+      const next = queue.filter(e => e.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (!next) break
+      queue.splice(queue.indexOf(next), 1)
+      now = next.at
+      next.run()
+    }
+    now = end
+  }
+  return { timers, advance }
+}
+
+type Setup = { dir?: string; readOnly?: boolean; clock?: () => Date }
+const setup = ({ dir = temp(), readOnly = false, clock }: Setup = {}) => {
+  const opened = openPage(dir)
+  const { timers, advance } = fakeTimers()
+  const events: KeeperEvent[] = []
+  const editor = { value: (opened.raw ?? '').replaceAll('\r\n', '\n'), at: 0, replaced: 0 }
+  const keeper = createKeeper({
+    dir,
+    opened,
+    readOnly,
+    timers,
+    report: e => events.push(e),
+    now: clock,
+    editor: {
+      text: () => editor.value,
+      cursor: () => editor.at,
+      replace: text => {
+        editor.value = text
+        editor.replaced += 1
+        // As the textarea does: setText reports a change.
+        keeper.changed()
+      },
+    },
+  })
+  const type = (text: string) => {
+    editor.value += text
+    editor.at = editor.value.length
+    keeper.changed()
+  }
+  const disk = () => (existsSync(join(dir, PAGE)) ? readFileSync(join(dir, PAGE), 'utf8') : undefined)
+  const copies = () => readdirSync(dir).filter(name => /^scratch\..+\.md$/.test(name))
+  return { dir, keeper, editor, events, advance, type, disk, copies }
+}
+
+// Another editor writes the page: a new mtime, as a real save gives.
+let tick = 0
+const outsideWrite = (dir: string, text: string) => {
+  writeFileSync(join(dir, PAGE), text)
+  tick += 10
+  const t = (Date.now() + tick) / 1000
+  utimesSync(join(dir, PAGE), t, t)
+}
+
+test('a change is on disk 500 ms after the last keystroke, not before', () => {
+  const { type, advance, disk } = setup()
+  type('call the plumber')
+  advance(DELAY.save - 1)
+  expect(disk()).toBeUndefined()
+  advance(1)
+  expect(disk()).toBe('call the plumber')
+})
+
+test('while typing goes on, the page still reaches the disk at least once a second', () => {
+  const { type, advance, disk } = setup()
+  let written = ''
+  const seen: string[] = []
+  for (let i = 0; i < 30; i += 1) {
+    written += 'x'
+    type('x')
+    advance(100)
+    seen.push(disk() ?? '')
+  }
+  // Never more than 1 s of typing (10 keys) behind.
+  for (let i = 0; i < seen.length; i += 1) expect(written.slice(0, i + 1).length - (seen[i]?.length ?? 0)).toBeLessThanOrEqual(10)
+  advance(DELAY.save)
+  expect(disk()).toBe(written)
+})
+
+test("an untouched page isn't written on quit, so a stale window can't put an older page back; the cursor is", () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'opened')
+  const { keeper, editor, disk } = setup({ dir })
+  // Another window saved a newer page in the same second, with the same size (no poll has run).
+  writeFileSync(join(dir, PAGE), 'newer!')
+  editor.at = 3
+  expect(keeper.finish()).toBeUndefined()
+  expect(disk()).toBe('newer!')
+  expect(JSON.parse(readFileSync(join(dir, STATE), 'utf8'))).toEqual({ cursor: 3 })
+})
+
+test('a CRLF page keeps its endings through autosave', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'a\r\nb\r\n')
+  const { type, advance, disk } = setup({ dir })
+  type('c\n')
+  advance(DELAY.save)
+  expect(disk()).toBe('a\r\nb\r\nc\r\n')
+})
+
+test('a failing save says why, retries every 5 s, and quitting is refused until it saves', () => {
+  if (process.getuid?.() === 0) return // root writes anywhere
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'old')
+  const { keeper, type, advance, disk, events } = setup({ dir })
+  chmodSync(dir, 0o500)
+  type(' new')
+  advance(DELAY.save)
+  expect(events).toHaveLength(1)
+  expect(events[0]).toMatchObject({ kind: 'failed' })
+  expect(disk()).toBe('old')
+  // Retries every 5 s while it fails.
+  advance(DELAY.retry)
+  expect(events.filter(e => e.kind === 'failed')).toHaveLength(2)
+  advance(DELAY.retry)
+  expect(events.filter(e => e.kind === 'failed')).toHaveLength(3)
+  // Quitting tries once more and says why it can't.
+  expect(keeper.finish()).toMatch(/EACCES|permission/i)
+  chmodSync(dir, 0o700)
+  advance(DELAY.retry)
+  expect(disk()).toBe('old new')
+  expect(events.at(-1)).toEqual({ kind: 'saved' })
+  expect(keeper.finish()).toBeUndefined()
+})
+
+test('an outside edit with nothing unsaved reloads the page, and the reload writes nothing back', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { editor, keeper, advance, events, disk, copies } = setup({ dir })
+  keeper.watch()
+  outsideWrite(dir, 'from nvim')
+  advance(DELAY.poll)
+  expect(editor.value).toBe('from nvim')
+  expect(editor.replaced).toBe(1)
+  expect(events).toEqual([{ kind: 'reloaded' }])
+  advance(DELAY.saveAtMost * 3)
+  expect(disk()).toBe('from nvim')
+  expect(copies()).toEqual([])
+})
+
+test('an outside edit with unsaved changes keeps ours and copies theirs aside', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const at = new Date('2026-11-30T14:15:02Z')
+  const { keeper, type, advance, events, disk, copies, editor } = setup({ dir, clock: () => at })
+  keeper.watch()
+  type(' and more')
+  outsideWrite(dir, 'theirs')
+  // The poll comes first here (500 ms debounce restarted just before it).
+  advance(DELAY.poll)
+  expect(disk()).toBe('ours and more')
+  expect(copies()).toEqual(['scratch.20261130T141502Z.md'])
+  expect(readFileSync(join(dir, 'scratch.20261130T141502Z.md'), 'utf8')).toBe('theirs')
+  expect(events).toEqual([{ kind: 'conflict', copy: 'scratch.20261130T141502Z.md' }])
+  expect(editor.replaced).toBe(0)
+})
+
+test('an outside edit between polls is copied aside by the autosave, never written over', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { type, advance, disk, copies } = setup({ dir })
+  // No poll running at all: only the save's own check can see it.
+  type('!')
+  outsideWrite(dir, 'theirs, saved a moment ago')
+  advance(DELAY.save)
+  expect(disk()).toBe('ours!')
+  expect(copies()).toHaveLength(1)
+  expect(readFileSync(join(dir, copies()[0] ?? ''), 'utf8')).toBe('theirs, saved a moment ago')
+})
+
+test('an outside edit in the same mtime tick with the same size is still seen', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'aaaa')
+  const { editor, keeper, advance } = setup({ dir })
+  keeper.watch()
+  // Same size, mtime put back to what it was: only a re-read of a recent file sees it.
+  const { mtime } = statSync(join(dir, PAGE))
+  writeFileSync(join(dir, PAGE), 'bbbb')
+  utimesSync(join(dir, PAGE), mtime, mtime)
+  advance(DELAY.poll)
+  expect(editor.value).toBe('bbbb')
+})
+
+test('a page removed from disk while open is written again from the window', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'keep me')
+  const { keeper, advance, disk } = setup({ dir })
+  keeper.watch()
+  rmSync(join(dir, PAGE))
+  advance(DELAY.poll)
+  expect(disk()).toBe('keep me')
+})
+
+test('read-only: typing is never saved, quitting writes nothing (not even the cursor), and the other window’s saves reload', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'theirs')
+  const { keeper, type, advance, disk, editor } = setup({ dir, readOnly: true })
+  keeper.watch()
+  type(' typed here')
+  advance(DELAY.saveAtMost)
+  expect(disk()).toBe('theirs')
+  expect(keeper.finish()).toBeUndefined()
+  expect(existsSync(join(dir, STATE))).toBe(false)
+  outsideWrite(dir, 'theirs, saved by the owner')
+  advance(DELAY.poll)
+  expect(editor.value).toBe('theirs, saved by the owner')
+})
+
+test('stop leaves no timer running', () => {
+  const { keeper, type, advance, disk } = setup()
+  keeper.watch()
+  type('x')
+  keeper.stop()
+  advance(60_000)
+  expect(disk()).toBeUndefined()
+})

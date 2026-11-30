@@ -4,7 +4,26 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { forEditor, PAGE, readCursor, readPage, STATE, savePage, scratchDir } from './page.ts'
+import {
+  conflictName,
+  forDisk,
+  forEditor,
+  PAGE,
+  readCursor,
+  readPage,
+  readPageIfThere,
+  STATE,
+  scratchDir,
+  statPage,
+  writeConflictCopy,
+  writeCursor,
+  writePage,
+} from './page.ts'
+
+const savePage = (dir: string, text: string, cursor: number) => {
+  writePage(dir, text)
+  writeCursor(dir, cursor)
+}
 
 const dirs: string[] = []
 afterEach(() => {
@@ -93,28 +112,35 @@ test('a page that is a symlink is saved where it points, and stays a link', () =
   expect(readPage(dir)).toBe('new')
 })
 
-test("an untouched page isn't written, so a stale window can't put an older page back; the cursor still is", () => {
-  const dir = temp()
-  savePage(dir, 'opened', 0)
-  // Another window saved a newer page since this one opened it.
-  writeFileSync(join(dir, PAGE), 'newer')
-  savePage(dir, 'opened', 3, 'opened')
-  expect(readPage(dir)).toBe('newer')
-  expect(JSON.parse(readFileSync(join(dir, STATE), 'utf8'))).toEqual({ cursor: 3 })
-})
-
 test('CRLF endings come back as they were; mixed or LF pages are left as they are', () => {
-  const dir = temp()
   const crlf = 'a\r\nb\r\n'
   expect(forEditor(crlf)).toBe('a\nb\n')
-  savePage(dir, 'a\nb\nc\n', 0, crlf)
-  expect(readPage(dir)).toBe('a\r\nb\r\nc\r\n')
-  // Quitting at once leaves the file's bytes alone.
-  writeFileSync(join(dir, PAGE), crlf)
-  savePage(dir, forEditor(crlf), 0, crlf)
-  expect(readPage(dir)).toBe(crlf)
+  expect(forDisk('a\nb\nc\n', crlf)).toBe('a\r\nb\r\nc\r\n')
+  expect(forDisk(forEditor(crlf), crlf)).toBe(crlf)
   // Mixed endings aren't a CRLF page: taken as they come.
   expect(forEditor('a\r\nb\n')).toBe('a\r\nb\n')
+  expect(forDisk('a\nb', 'a\r\nb\n')).toBe('a\nb')
+})
+
+test("a missing page reads as undefined and has no stamp; one that's there has its size", () => {
+  const dir = temp()
+  expect(readPageIfThere(dir)).toBeUndefined()
+  expect(statPage(dir)).toBeUndefined()
+  writePage(dir, 'four')
+  expect(readPageIfThere(dir)).toBe('four')
+  expect(statPage(dir)?.size).toBe(4)
+})
+
+test('a conflict copy is named by its UTC second, never replaces a file, and is private', () => {
+  const dir = temp()
+  const at = new Date('2026-11-30T14:15:02.345Z')
+  expect(conflictName(at)).toBe('scratch.20261130T141502Z.md')
+  expect(writeConflictCopy(dir, 'theirs', at)).toBe('scratch.20261130T141502Z.md')
+  expect(writeConflictCopy(dir, 'again', at)).toBe('scratch.20261130T141502Z-2.md')
+  expect(readFileSync(join(dir, 'scratch.20261130T141502Z.md'), 'utf8')).toBe('theirs')
+  expect(readFileSync(join(dir, 'scratch.20261130T141502Z-2.md'), 'utf8')).toBe('again')
+  expect(statSync(join(dir, 'scratch.20261130T141502Z.md')).mode & 0o777).toBe(0o600)
+  expect(readdirSync(dir).filter(name => name.endsWith('.tmp'))).toEqual([])
 })
 
 test('a folder made for the page is private', () => {
