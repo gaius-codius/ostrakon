@@ -222,7 +222,7 @@ Letter and digit keys work only while a row, header or Button has focus (an Inpu
 - `ctrl+x i` → `app:toggleReplTab`
 
 ### 4.6 Contextual footer
-One blank row, then one line: as many key/label pairs for the focus as the width takes (key bold, label dim, two spaces between) and `i keys` on the right (`ctrl+x i keys` while a text field has focus); the last pairs drop until the line fits. On a row with nothing picked, the note's own actions lead (`t to prompt  s send  e edit  d archive`), then `m move` and `y copy`, then `o file issue` on a note in a GitHub repo, then `v pick`, `z fold` and `h history`. A status leads in bold: `3 picked`, `2 unreadable files` (error), `hub offline · 3 queued` (warning), and last, dim, the update notice (`0.10.0 out · ostrakon update`, or `restart to use 0.10.0` once the code on disk is newer than the session's; `src/update.ts`, option `updateCheck`, once a day through `git ls-remote --tags origin` in the install script's checkout, never for a marketplace install; the cache and the version on disk are read again hourly and whenever the pane opens); a status takes at most half the line (24 columns when half is less) and is cut with `…`, its `· 3 queued` kept, leaving room for `i keys`. The legend `◆ from Claude` trails while a `◆` row is drawn; it drops after any pairs past the first four, and before those four.
+One blank row, then one line: as many key/label pairs for the focus as the width takes (key bold, label dim, two spaces between) and `i keys` on the right (`ctrl+x i keys` while a text field has focus); the last pairs drop until the line fits. On a row with nothing picked, the note's own actions lead (`t to prompt  s send  e edit  d archive`), then `m move` and `y copy`, then `o file issue` on a note in a GitHub repo, then `v pick`, `z fold` and `h history`. A status leads in bold: `3 picked`, `2 unreadable files` (error), `hub offline · 3 queued` or `hub refused: <reason> · 1 queued` (warning), and last, dim, the update notice (`0.10.0 out · ostrakon update`, or `restart to use 0.10.0` once the code on disk is newer than the session's; `src/update.ts`, option `updateCheck`, once a day through `git ls-remote --tags origin` in the install script's checkout, never for a marketplace install; the cache and the version on disk are read again hourly and whenever the pane opens); a status takes at most half the line (24 columns when half is less) and is cut with `…`, its `· 3 queued` kept, leaving room for `i keys`. The legend `◆ from Claude` trails while a `◆` row is drawn; it drops after any pairs past the first four, and before those four.
 
 **The footer never advertises a key that doesn't work in the current focus**, so it changes with the focus (search field, row, picks held, history, proposed, group header, capture, edit, bundle, reader, empty inbox). A pane that isn't holding the keyboard shows only `ctrl+x tab focus  ctrl+x s close`, both of which work from the prompt.
 
@@ -329,9 +329,11 @@ check why the cache test is flaky on CI. started after the redis bump, only on t
 type SyncAdapter = {
   name: string
   // Changes after `cursor` (null: everything), waiting up to `waitS` for one (the long poll).
-  pull(cursor: string | null, waitS: number): Promise<{ notes: Note[]; cursor: string }>
-  // Resolves the other side's copy of each note after its merge.
-  push(changed: Note[]): Promise<Note[]>
+  // `hub` names the other side's current run (§9.4).
+  pull(cursor: string | null, waitS: number): Promise<{ notes: Note[]; cursor: string; hub?: string }>
+  // Resolves the other side's copy of each note after its merge, its run, and the notes it
+  // refused with their reasons (§9.4).
+  push(changed: Note[]): Promise<{ notes: Note[]; hub?: string; rejected?: { id: string; reason: string }[] }>
 }
 ```
 - **The core** (`plugin/src/sync/core.ts`) owns everything else: merge (§6.3), the change queue, backoff and status (shown in the pane footer, not the status line).
@@ -458,7 +460,8 @@ A machine that stays on, with Bun installed, systemd (for the unit in `server/`)
 
 ### 9.4 Mod side
 - Options `hubUrl` and `hubToken`; the folder adapter's is `mirrorDir` (§7.2).
-- The hub adapter uses `$.http.fetch` with a long-poll `pull`. When the hub is unreachable the mod keeps working locally and the footer shows `hub offline · N queued` (or `hub refused the token · N queued`). While sync works the footer says nothing.
+- The hub adapter uses `$.http.fetch` with a long-poll `pull`. When the hub is unreachable the mod keeps working locally and the footer shows `hub offline · N queued` (or `hub refused the token · N queued`). While sync works the footer says nothing, unless the hub refused a note (below).
+- **A refused note:** when a push's answer lists a note in `rejected` (§9.2, the size cap), the note stays queued and the footer shows `hub refused: <reason> · N queued`; the rest of the batch syncs, so the hub still counts as reachable. That revision isn't sent again. It goes again when it changes here, or when a pull brings the hub's copy of it (another machine trimmed it, the hub restarted). What was refused is kept per session, so a new session sends it once more.
 - **Hub runs:** every response names the hub's run (a random id per start). A client that sees it change drops its cursor and what it knew the hub held and does a full pull, so a restored or wiped hub gets every note back from the machines that have them.
 - **Several sessions on one machine** each run the loop. Pushes and absorbs are idempotent (merge, per-note locks); the cost is N long polls and repeated identical pushes.
 

@@ -331,10 +331,10 @@ const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
   warn: text => noteProblem($, 'sync', text),
 })
 
-// The footer's status while the hub or the mirror can't be reached; nothing while they can, or
-// before first contact.
+// The footer's status while the hub or the mirror can't be reached or refuses a note; nothing
+// while they work, or before first contact.
 const syncStatusOf = (state: { isOn: boolean; isOnline: boolean; queued: number; problem: string }, offline: string) => {
-  if (!state.isOn || state.isOnline || state.problem === '') return ''
+  if (!state.isOn || state.problem === '') return ''
   const what = state.problem === 'offline' ? offline : state.problem
   return state.queued > 0 ? `${what} · ${state.queued} queued` : what
 }
