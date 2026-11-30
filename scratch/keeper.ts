@@ -1,9 +1,22 @@
 // Keeps the page on disk (SPEC §14.4, §14.5): saves 500 ms after the last change (and at least once
 // a second while typing goes on), retries a failed save every 5 s, and polls the file every 2 s for
 // edits made in another editor. Neither side of a clash is ever lost: before any write the disk is
-// checked, and another editor's version is copied aside before ours goes over it.
+// checked, and another editor's version is copied aside before ours goes over it. Every read it
+// acts on is checked whole (`readPageSteady`): a page an editor is writing in place as we read it
+// is read again, never copied aside or reloaded half-written.
 
-import { forDisk, forEditor, readPageIfThere, type Stamp, statPage, writeConflictCopy, writeCursor, writePage } from './page.ts'
+import {
+  forDisk,
+  forEditor,
+  linkConflictCopy,
+  readPageIfThere,
+  readPageSteady,
+  type Stamp,
+  statPage,
+  writeConflictCopy,
+  writeCursor,
+  writePage,
+} from './page.ts'
 
 export const DELAY = {
   // After the last change.
@@ -121,21 +134,24 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
       // Before writing over the page, its content is read whatever its stamp says: a sync tool can
       // put back an older mtime.
       if (text !== base || mayHaveChanged(current)) {
-        const theirs = readPageIfThere(dir)
-        if (theirs === undefined) {
+        const read = readPageSteady(dir)
+        if (read === undefined) {
           stamp = undefined
           if (base !== undefined && base !== '') base = undefined
-        } else if (theirs === raw) {
-          stamp = current
+        } else if (read.page === raw) {
+          stamp = read.stamp
         } else if (text === base) {
-          reload(theirs, current)
+          reload(read.page, read.stamp)
           return true
         } else {
-          copy = writeConflictCopy(dir, theirs, now())
+          // Linked rather than copied where the filesystem allows: an editor still writing the
+          // page in place finishes into the copy, not into a file nothing names once ours is in.
+          const at = now()
+          copy = linkConflictCopy(dir, at) ?? writeConflictCopy(dir, read.page, at)
           unsaid = copy
           // Theirs is safe in the copy: a retry after a failed write below doesn't copy it again.
-          raw = theirs
-          stamp = current
+          raw = read.page
+          stamp = read.stamp
           report({ kind: 'conflict', copy })
         }
       }
@@ -143,7 +159,7 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
         const page = forDisk(text, raw)
         writePage(dir, page)
         const written = statPage(dir)
-        if (readPageIfThere(dir) !== page) {
+        if (readPageSteady(dir)?.page !== page) {
           raw = page
           stamp = undefined
           if (again) return save(false)
@@ -179,19 +195,20 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
     try {
       const current = statPage(dir)
       if (!mayHaveChanged(current)) return
-      const theirs = readPageIfThere(dir)
-      if (theirs === undefined) {
+      // A page still being written throws here, and the next poll reads it again.
+      const read = readPageSteady(dir)
+      if (read === undefined) {
         stamp = undefined
         if (readOnly || editor.text() === '' || !autosave) return
         base = undefined
         save()
         return
       }
-      if (theirs === raw) {
-        stamp = current
+      if (read.page === raw) {
+        stamp = read.stamp
         return
       }
-      if (readOnly || editor.text() === base) reload(theirs, current)
+      if (readOnly || editor.text() === base) reload(read.page, read.stamp)
       // While saves fail, the retry has it: each poll trying again would only fail again.
       else if (failing === undefined && autosave) save()
     } catch {
