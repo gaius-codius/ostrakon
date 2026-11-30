@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { Note } from '../plugin/types'
+import { MAX_BYTES, TOO_LONG } from './cap'
 import { PAIR_TTL_MS, VERSION, handler, openHub, pairLink, toNote } from './hub'
 
 const dirs: string[] = []
@@ -142,6 +143,61 @@ describe('hub', () => {
     const body = (await response.json()) as { notes: Note[]; rejected: { reason: string }[] }
     expect(body.notes.map(n => n.id)).toEqual([A])
     expect(body.rejected).toHaveLength(3)
+  })
+
+  test('a note over 64 KB is refused with the reason and stores nothing; one at 64 KB lands', async () => {
+    const { call, hub } = fresh()
+    const over = 'é'.repeat(MAX_BYTES / 2) + 'x'
+    const response = await call('/api/notes', {
+      method: 'POST',
+      body: JSON.stringify({ notes: [note(A, { text: over }), note(B, { text: 'x'.repeat(MAX_BYTES) })] }),
+    })
+    const body = (await response.json()) as { notes: Note[]; rejected: { id?: string; reason: string }[] }
+    expect(body.notes.map(n => n.id)).toEqual([B])
+    expect(body.rejected).toEqual([{ id: A, reason: TOO_LONG }])
+    expect(hub.note(A)).toBeUndefined()
+    expect(hub.changes(0).notes.map(n => n.id)).toEqual([B])
+  })
+
+  test('a note the hub already holds over the cap still syncs, and may shrink but never grow', async () => {
+    const { call, hub } = fresh()
+    const long = 'x'.repeat(MAX_BYTES + 100)
+    // Stored before the cap: pushed straight to the store, as an old hub took it.
+    hub.push([note(A, { text: long })])
+    const push = async (fields: Partial<Note>) =>
+      (await (await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes: [note(A, fields)] }) })).json()) as {
+        notes: Note[]
+        rejected: { id?: string; reason: string }[]
+      }
+    const synced = await push({ text: long, status: 'archived', updated: '2026-10-10T02:00:00.000Z' })
+    expect(synced.rejected).toEqual([])
+    expect(hub.note(A)?.status).toBe('archived')
+    const grown = await push({ text: `${long}y`, updated: '2026-10-10T03:00:00.000Z' })
+    expect(grown.rejected).toEqual([{ id: A, reason: TOO_LONG }])
+    expect(hub.note(A)?.text).toBe(long)
+    const shrunk = await push({ text: long.slice(1), updated: '2026-10-10T04:00:00.000Z' })
+    expect(shrunk.rejected).toEqual([])
+    expect(hub.note(A)?.text).toBe(long.slice(1))
+  })
+
+  test('an edit that takes a note under the cap past it is refused, and the stored note stays', async () => {
+    const { call, hub } = fresh()
+    await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes: [note(A)] }) })
+    const edit = note(A, { text: 'x'.repeat(MAX_BYTES + 1), updated: '2026-10-10T02:00:00.000Z' })
+    const body = (await (await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes: [edit] }) })).json()) as {
+      rejected: { id?: string; reason: string }[]
+    }
+    expect(body.rejected).toEqual([{ id: A, reason: TOO_LONG }])
+    expect(hub.note(A)?.text).toBe('a note')
+  })
+
+  test('jot refuses text over 64 KB with the reason and makes no note', async () => {
+    const { call, hub } = fresh()
+    const response = await call('/api/jot', { method: 'POST', body: JSON.stringify({ text: 'x'.repeat(MAX_BYTES + 1) }) })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: TOO_LONG })
+    expect(hub.changes(0).notes).toEqual([])
+    expect((await call('/api/jot', { method: 'POST', body: JSON.stringify({ text: 'x'.repeat(MAX_BYTES) }) })).status).toBe(200)
   })
 
   test('toNote keeps unknown front-matter lines and refuses what would not round-trip', () => {

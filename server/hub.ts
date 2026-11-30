@@ -25,6 +25,7 @@ import { PURGE_AFTER_MS, isPurgeable, nextStamp, winner } from '../plugin/src/me
 import { repoOf } from '../plugin/src/project'
 import { ulid } from '../plugin/src/ulid'
 import manifest from '../plugin/.claude-plugin/plugin.json'
+import { TOO_LONG, isTooLong } from './cap'
 import { filingFromEnv } from './filing'
 import { type Draft, type Filing, NotCreated, isDraft, type Outcome, issueUrl, issueUrlIn, openRequests, shortError } from './requests'
 
@@ -512,7 +513,10 @@ export const handler = (
         const rejected: { id?: unknown; reason: string }[] = []
         for (const raw of body.notes) {
           try {
-            accepted.push(toNote(raw))
+            const note = toNote(raw)
+            // Over the cap only when the hub already holds it over the cap, no longer than this.
+            if (isTooLong(note.text, hub.note(note.id)?.text)) throw new Error(TOO_LONG)
+            accepted.push(note)
           } catch (error) {
             rejected.push({ id: (raw as { id?: unknown } | null)?.id, reason: error instanceof Error ? error.message : String(error) })
           }
@@ -578,6 +582,7 @@ export const handler = (
         const body = (await request.json()) as { text?: unknown; project?: unknown; source?: unknown }
         const text = typeof body.text === 'string' ? body.text.trim() : ''
         if (text === '') return json({ error: 'expected { text }' }, 400)
+        if (isTooLong(text)) return json({ error: TOO_LONG }, 400)
         const source = body.source === undefined ? undefined : typeof body.source === 'string' ? body.source.trim() : ''
         if (source !== undefined && !SOURCE.test(source)) return json({ error: 'source: expected a short name (letters, digits, . _ -)' }, 400)
         const key = typeof body.project === 'string' ? body.project : ''

@@ -41,6 +41,8 @@ let filing = load('sp.filing', { on: false, repos: [] })
 let isFilingStale = false
 // Set when the outbox couldn't be written: nothing is queued until it can be.
 let storageError = ''
+// Set when Save is pressed on a note over the cap; cleared by typing.
+let lengthError = ''
 let online = null
 let flushing = false
 let retryMs = 1000
@@ -165,6 +167,16 @@ const request = async (path, init) => {
     throw typeof body.error === 'string' ? new Failed(body.error) : new Error(`hub answered ${response.status}`)
   }
   return response.json()
+}
+
+// The longest note text the hub takes, in UTF-8 bytes (server/cap.ts). A note already over it, from
+// before the cap, may keep its text or shrink, never grow.
+const MAX_BYTES = 64 * 1024
+const TOO_LONG = `Too long: a note holds at most ${MAX_BYTES / 1024} KB`
+const bytesOf = text => new TextEncoder().encode(text).length
+const isTooLong = (text, before) => {
+  const size = bytesOf(text)
+  return size > MAX_BYTES && (before === undefined || size > Math.max(MAX_BYTES, bytesOf(before)))
 }
 
 // ---- sync ----
@@ -1081,6 +1093,7 @@ const startEdit = id => {
   const note = current()[id]
   if (!note || editing) return
   editing = { id, draft: note.text }
+  showEditorError('')
   const field = $('editor-text')
   field.value = note.text
   fitEditor()
@@ -1095,13 +1108,20 @@ const startEdit = id => {
   motion.sheetIn($('editor'))
 }
 
+const showEditorError = text => {
+  $('editor-error').textContent = text
+  $('editor-error').hidden = text === ''
+}
+
 const endEdit = isSaved => {
   if (!editing) return
   const { id, draft } = editing
   const note = current()[id]
   const text = draft.trim()
-  // Not queued: the editor stays open with the draft.
-  if (isSaved && note && text !== '' && text !== note.text && !queue({ ...note, text, updated: stamp(note.updated), origin: 'iphone' })) return
+  const isChanged = isSaved && note && text !== '' && text !== note.text
+  // Too long, or not queued: the editor stays open with the draft.
+  if (isChanged && isTooLong(text, note.text)) return showEditorError(TOO_LONG)
+  if (isChanged && !queue({ ...note, text, updated: stamp(note.updated), origin: 'iphone' })) return
   editing = null
   window.visualViewport?.removeEventListener('resize', fitEditor)
   window.visualViewport?.removeEventListener('scroll', fitEditor)
@@ -1980,7 +2000,7 @@ const renderCapture = () => {
   const hint = $('hint')
   hint.replaceChildren(dot(picked), picked ? `${labelOf(picked)} · tap again for unfiled` : 'unfiled · tap a project to file')
   // The header's line is hidden while typing: a note the phone can't keep says so here, beside Save.
-  const error = mode === 'capture' && storageError !== '' ? "Can't save on this phone (storage full or blocked)" : ''
+  const error = mode !== 'capture' ? '' : storageError !== '' ? "Can't save on this phone (storage full or blocked)" : lengthError
   if ($('save-error').textContent !== error) $('save-error').textContent = error
   $('save-error').hidden = error === ''
   hint.hidden = mode !== 'capture' || error !== ''
@@ -2091,6 +2111,10 @@ $('text').addEventListener('focus', startCapture)
 $('text').addEventListener('input', () => {
   store('sp.draft', $('text').value)
   $('save').disabled = $('text').value.trim() === ''
+  if (lengthError !== '') {
+    lengthError = ''
+    renderCapture()
+  }
 })
 $('pill').addEventListener('click', () => $('text').focus())
 $('close-capture').addEventListener('click', () => closeCapture())
@@ -2112,6 +2136,11 @@ $('capture').addEventListener('submit', event => {
   const field = $('text')
   const text = field.value.trim()
   if (text === '') return
+  // Kept in the field, with the reason beside Save.
+  if (isTooLong(text)) {
+    lengthError = TOO_LONG
+    return renderCapture()
+  }
   const picked = projectOf(chosen)
   const now = new Date().toISOString()
   const id = ulid()
@@ -2260,6 +2289,7 @@ const choose = key => {
 
 $('editor-text').addEventListener('input', () => {
   if (editing) editing.draft = $('editor-text').value
+  showEditorError('')
 })
 $('editor-text').addEventListener('keydown', event => {
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) endEdit(true)
