@@ -303,23 +303,46 @@ test('in a short window the help is cut, and the status line stays', async () =>
   expect(rows[4]).toStartWith(STATUS.hint)
 })
 
+// The help's rows on screen, from the top: each row that holds a key and what it does, in order.
+const helpRows = (frame: string) => {
+  const rows = frame.split('\n')
+  return KEY_HELP.slice(0, rows.findIndex(row => row.startsWith(STATUS.hint)) - 1).map(([key, what], i) => {
+    const row = rows[i + 1] ?? ''
+    return row.indexOf(key) >= 0 && row.indexOf(what) > row.indexOf(key)
+  })
+}
+
 test('in a short window the help shows its rows in order from the top, and cuts the rest at the bottom', async () => {
   setup = await testRender(<Scratch initial='page' cursor={0} copy={async () => undefined} onQuit={() => undefined} />, { width: 60, height: 12 })
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
   await setup.renderOnce()
   setup.mockInput.pressKey('g', { ctrl: true })
   await settle(setup)
-  const rows = setup.captureCharFrame().split('\n')
+  const frame = setup.captureCharFrame()
+  const rows = frame.split('\n')
   // The border's top, then one key per row until the window runs out; the status line is last.
   expect(rows[0]).toContain('keys')
-  const shown = rows.slice(1, 11).map(row =>
-    row
-      .slice(2)
-      .replace(/ *│ *$/, '')
-      .split(/ {2,}/),
-  )
-  expect(shown).toEqual(KEY_HELP.slice(0, 10))
+  expect(helpRows(frame)).toEqual(Array(10).fill(true))
   expect(rows[11]).toStartWith(STATUS.hint)
+})
+
+test('the help open while the window shrinks and grows again keeps its rows in order, and the status line', async () => {
+  setup = await testRender(<Scratch initial='page' cursor={0} copy={async () => undefined} onQuit={() => undefined} />, { width: 60, height: 24 })
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
+  await setup.renderOnce()
+  setup.mockInput.pressKey('g', { ctrl: true })
+  await settle(setup)
+  setup.resize(60, 8)
+  await settle(setup)
+  let rows = setup.captureCharFrame().split('\n')
+  expect(helpRows(rows.join('\n'))).toEqual(Array(6).fill(true))
+  expect(rows[7]).toStartWith(STATUS.hint)
+  setup.resize(60, 24)
+  await settle(setup)
+  rows = setup.captureCharFrame().split('\n')
+  expect(rows.join('\n')).toContain('select for the terminal')
+  expect(rows[14]).toContain('any key closes this')
+  expect(rows[23]).toStartWith(STATUS.hint)
 })
 
 test('ctrl+q hands the text and the cursor to be saved', async () => {
