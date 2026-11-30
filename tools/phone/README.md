@@ -18,6 +18,7 @@ token, adds a few notes, and runs `sheet.test.mjs` against it:
 - the editor rises from a hold or Edit (its field focused in that same tap), fills the screen
   above the keyboard with the page under it still, and Cancel, Escape and Save do what they say (a stand-in
   visualViewport plays the keyboard, since Playwright's WebKit has none).
+- Save on a note over 64 KB, new or edited, keeps the text where it was, says `Too long: a note holds at most 64 KB`, and sends nothing.
 - the page behind the menu doesn't scroll (desktop WebKit at iPhone size, since mobile
   WebKit can't be scrolled from a test).
 - File as issue shows only on a note under a repo the hub files to; it puts a request under

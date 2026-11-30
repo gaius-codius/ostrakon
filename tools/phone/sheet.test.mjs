@@ -519,6 +519,61 @@ test('Enter in the project search picks the first project it matches; with nothi
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'text', "focus isn't back in the note's field")
 })
 
+// Over 64 KB (65,536 UTF-8 bytes), as the hub counts: 'é' is two bytes.
+const OVER = `${'é'.repeat(32 * 1024)}x`
+const TOO_LONG = 'Too long: a note holds at most 64 KB'
+
+test('Save on a note over 64 KB keeps the editor open and says it is too long', async () => {
+  const id = '01JA7K2M3Q9X4ZB6C8D0EFGH0C'
+  const text = page.locator(`li.note[data-id="${id}"] .text`)
+  const before = await text.textContent()
+  await text.scrollIntoViewIfNeeded()
+  await hold(page, text)
+  await editorOpen()
+  await page.locator('#editor-text').fill(OVER)
+  await page.locator('#editor-save').tap()
+  await page.locator('#editor-error', { hasText: TOO_LONG }).waitFor()
+  assert.equal(await page.evaluate(() => document.getElementById('editor').open), true, 'the editor closed')
+  assert.equal(await page.evaluate(() => document.getElementById('editor-text').value.length), OVER.length, 'the draft was lost')
+  // Typing clears the message.
+  await page.locator('#editor-text').press('Backspace')
+  assert.equal(await page.locator('#editor-error').isHidden(), true, 'the message stayed while typing')
+  await page.locator('#editor-cancel').tap()
+  await editorShut()
+  assert.equal(await text.textContent(), before, 'the note changed')
+})
+
+test('Save on a new note over 64 KB keeps it in the field, says it is too long, and sends nothing', async () => {
+  const count = async () => {
+    const changes = await fetch(`${HUB}/api/changes?since=0`, { headers: { authorization: `Bearer ${TOKEN}` } })
+    return (await changes.json()).notes.length
+  }
+  const notes = await count()
+  await page.locator('#text').focus()
+  await page.locator('#text').fill(OVER)
+  await page.locator('#save').tap()
+  await page.locator('#save-error', { hasText: TOO_LONG }).waitFor()
+  assert.equal(await page.evaluate(() => document.getElementById('text').value.length), OVER.length, 'the text left the field')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sp.outbox') ?? '[]').length), 0, 'a note was queued')
+  assert.equal(await count(), notes, 'the hub got a note')
+  await page.locator('#text').fill('')
+  assert.equal(await page.locator('#save-error').isHidden(), true, 'the message stayed while typing')
+  await page.locator('#close-capture').tap()
+})
+
+test('Retry on a refused note over 64 KB says it is too long and queues nothing', async t => {
+  const refusedPage = await pageWith(devices['iPhone 15'])
+  t.after(() => refusedPage.context().close())
+  const item = { id: '01JA7K2M3Q9X4ZB6C8D0EFGH9Z', text: OVER, reason: 'not an object' }
+  await refusedPage.context().addInitScript(refused => localStorage.setItem('sp.refused', JSON.stringify(refused)), [item])
+  await refusedPage.goto(HUB)
+  await refusedPage.locator('#refused li .btn', { hasText: 'Retry' }).first().tap()
+  // The phone's own words, capitalised: the hub's reason for the same refusal starts lower case.
+  await refusedPage.locator('#refused li .reason', { hasText: new RegExp(`^${TOO_LONG}$`) }).waitFor()
+  assert.equal(await refusedPage.evaluate(() => JSON.parse(localStorage.getItem('sp.outbox') ?? '[]').length), 0, 'a note was queued')
+  assert.equal(await refusedPage.locator('#refused li').count(), 1, 'the note left the refused list')
+})
+
 test('Save changes the note', async () => {
   const id = '01JA7K2M3Q9X4ZB6C8D0EFGH0C'
   const text = page.locator(`li.note[data-id="${id}"] .text`)

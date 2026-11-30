@@ -20,14 +20,13 @@ import { mergeAll } from '../plugin/src/merge'
 import { labelOf, labelsOf } from '../plugin/src/model'
 import { randomTag } from '../plugin/src/store'
 import { ulid } from '../plugin/src/ulid'
+import { MAX_BYTES, TOO_LONG, isTooLong } from './cap'
+
+export { MAX_BYTES }
 
 const HUB_TIMEOUT_MS = 3000
 const REFUSED = 'the hub refused the token'
 const USAGE = 'usage: ostrakon jot [--project|-p <name>] <text | - | --selection>'
-// The longest note it saves, in bytes: neither this nor the hub caps a note otherwise, and a pasted
-// log would reach every machine and the phone.
-export const MAX_BYTES = 64 * 1024
-const TOO_LONG = `too long: a note holds at most ${MAX_BYTES / 1024} KB`
 const PREVIEW = 80
 
 export type JotDeps = {
@@ -243,7 +242,7 @@ export const jot = async (args: string[], deps: JotDeps): Promise<{ out: string[
   const selection = 'selection' in parsed
   const read = 'stdin' in parsed ? await fromStdin(deps, selection ? 'nothing selected' : 'nothing to save') : { text: parsed.text }
   if ('error' in read) return { out: [], err: [`ostrakon jot: ${read.error}`], code: 1 }
-  if (Buffer.byteLength(read.text) > MAX_BYTES) return { out: [], err: [`ostrakon jot: ${TOO_LONG}`], code: 1 }
+  if (isTooLong(read.text)) return { out: [], err: [`ostrakon jot: ${TOO_LONG}`], code: 1 }
   const file = settingsFileOf(deps.home, deps.env)
   let settings: Settings
   try {
