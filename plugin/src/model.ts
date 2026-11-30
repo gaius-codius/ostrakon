@@ -101,18 +101,27 @@ export const wrap = (text: string, width: number) => {
         out.push(line.trimEnd())
         line = word.trimStart()
       } else line += word
-      while (cells(line) > room) {
-        let head = ''
-        let used = 0
-        for (const cluster of clustersOf(line)) {
-          const size = clusterCells(cluster)
-          if (used + size > room && head !== '') break
-          head += cluster
-          used += size
+      if (cells(line) <= room) continue
+      // Too wide even alone: break it between clusters, in one pass. Measuring what's left after
+      // each line made a 70 KB run without spaces take seconds (#180).
+      let head = ''
+      let used = 0
+      for (const cluster of clustersOf(line)) {
+        const size = clusterCells(cluster)
+        if (used + size > room && head !== '') {
+          out.push(head)
+          head = ''
+          used = 0
         }
-        out.push(head)
-        line = line.slice(head.length)
+        head += cluster
+        used += size
       }
+      // A single cluster wider than the line (a wide character at width one) still gets a line.
+      if (used > room) {
+        out.push(head)
+        head = ''
+      }
+      line = head
     }
     out.push(line.trimEnd())
   }

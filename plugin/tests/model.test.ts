@@ -325,6 +325,20 @@ describe('model', () => {
     expect(wrap('❤️'.repeat(18), 18)).toEqual(['❤️'.repeat(9), '❤️'.repeat(9)])
   })
 
+  test('a run with no spaces wraps in one pass: 70 KB of it in well under a second (#180)', () => {
+    const run = 'x'.repeat(70_000)
+    const started = performance.now()
+    const lines = wrap(`lead ${run} tail`, 60)
+    // Measuring what was left after each line took seconds here.
+    expect(performance.now() - started).toBeLessThan(1000)
+    expect(lines[0]).toBe('lead')
+    expect(lines.slice(1, -1).every(line => line === 'x'.repeat(60))).toBe(true)
+    expect(lines.at(-1)).toBe(`${'x'.repeat(70_000 % 60)} tail`)
+    expect(lines.join('').replaceAll(' ', '')).toBe(`lead${run}tail`)
+    // A wide character at width one still gets a line of its own.
+    expect(wrap('日本', 1).filter(line => line !== '')).toEqual(['日', '本'])
+  })
+
   test("a long status keeps its queued count: the problem's text is cut instead", () => {
     const missing = 'mirror folder missing: /home/me/Documents/a very long vault path/ostrakon/notes · 3 queued'
     const [fitted] = fitStatuses([[missing, 'w']], 30)
