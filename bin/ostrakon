@@ -26,7 +26,7 @@ usage: ostrakon <command>
   jot [--project|-p <name>] -
                save what comes in on stdin: cmd | ostrakon jot -
   scratch      open the scratch page: a plain-text page in the terminal (ctrl+g keys,
-               ctrl+q save and quit). Needs Linux or macOS
+               ctrl+q quit; it saves as you type). Needs Linux or macOS
   hub          run the hub in the foreground
   update       update this checkout (newest release, or pull its branch) and restart the
                hub if it's installed; --release / --main to switch (update.sh)

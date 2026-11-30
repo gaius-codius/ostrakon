@@ -1,10 +1,11 @@
 // The scratch page in OpenTUI's test renderer: typing, Enter, the moves, selection, the key help
 // and ctrl+q (SPEC §14.8).
 import { afterEach, expect, test } from 'bun:test'
-import type { TextareaRenderable } from '@opentui/core'
+import { RGBA, type TextareaRenderable } from '@opentui/core'
 import { testRender } from '@opentui/react/test-utils'
 
-import { Scratch, STATUS } from './app.tsx'
+import { keepLine, Scratch, STATUS } from './app.tsx'
+import type { Editor, KeeperEvent } from './keeper.ts'
 
 type Setup = Awaited<ReturnType<typeof testRender>>
 let setup: Setup | undefined
@@ -13,18 +14,41 @@ afterEach(async () => {
   setup = undefined
 })
 
-type Open = { cursor?: number; width?: number; kitty?: boolean; onQuit?: (text: string, cursor: number) => void }
-const open = async (initial = '', { cursor = 0, width = 40, kitty = false, onQuit = () => {} }: Open = {}) => {
-  setup = await testRender(<Scratch initial={initial} cursor={cursor} onQuit={onQuit} />, {
-    width,
-    height: 10,
-    kittyKeyboard: kitty,
-  })
+type Open = {
+  cursor?: number
+  width?: number
+  kitty?: boolean
+  readOnly?: string
+  // What ctrl+q does with the page; returns why it couldn't save, or undefined.
+  onQuit?: (page: Editor, force: boolean) => string | undefined
+}
+const open = async (initial = '', { cursor = 0, width = 40, kitty = false, readOnly, onQuit = () => undefined }: Open = {}) => {
+  const ready: { page?: Editor; show?: (event: KeeperEvent) => void; changes: number } = { changes: 0 }
+  setup = await testRender(
+    <Scratch
+      initial={initial}
+      cursor={cursor}
+      readOnly={readOnly}
+      onReady={(page, show) => {
+        ready.page = page
+        ready.show = show
+      }}
+      onChange={() => {
+        ready.changes += 1
+      }}
+      onQuit={force => (ready.page ? onQuit(ready.page, force) : 'not ready')}
+    />,
+    {
+      width,
+      height: 10,
+      kittyKeyboard: kitty,
+    },
+  )
   // testRender turns React's act() checks on; keys arrive outside act(), so each would warn.
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
   await setup.renderOnce()
   const t = setup
-  return { t, keys: t.mockInput, area: () => findArea(t) }
+  return { t, keys: t.mockInput, area: () => findArea(t), ready }
 }
 
 // The one textarea on the page.
@@ -70,7 +94,7 @@ test('the cursor is a place in the text, not in screen cells: wide characters an
     ['👋🏽 hi', 4],
   ] as [string, number][]) {
     const saved: [string, number][] = []
-    const { t, keys } = await open(text, { cursor: at, onQuit: (page, cursor) => saved.push([page, cursor]) })
+    const { t, keys } = await open(text, { cursor: at, onQuit: page => void saved.push([page.text(), page.cursor()]) })
     await keys.typeText('|')
     keys.pressKey('q', { ctrl: true })
     await settle(t)
@@ -237,7 +261,7 @@ test('a key that arrives with ctrl+g in one read closes the help and types nothi
 })
 
 test('in a short window the help is cut, and the status line stays', async () => {
-  setup = await testRender(<Scratch initial='page' cursor={0} onQuit={() => {}} />, { width: 60, height: 5 })
+  setup = await testRender(<Scratch initial='page' cursor={0} onQuit={() => undefined} />, { width: 60, height: 5 })
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
   await setup.renderOnce()
   setup.mockInput.pressKey('g', { ctrl: true })
@@ -248,23 +272,154 @@ test('in a short window the help is cut, and the status line stays', async () =>
 })
 
 test('ctrl+q hands the text and the cursor to be saved', async () => {
-  const saved: [string, number][] = []
-  const { t, keys } = await open('hello', { cursor: 5, onQuit: (text, cursor) => saved.push([text, cursor]) })
+  const saved: [string, number, boolean][] = []
+  const { t, keys } = await open('hello', { cursor: 5, onQuit: (page, force) => void saved.push([page.text(), page.cursor(), force]) })
   await keys.typeText(' world')
   keys.pressKey('q', { ctrl: true })
   await settle(t)
-  expect(saved).toEqual([['hello world', 11]])
+  expect(saved).toEqual([['hello world', 11, false]])
 })
 
-test('a save that fails on ctrl+q says so and keeps the page open', async () => {
+test('a save that fails on ctrl+q says so and keeps the page open; ctrl+q again quits without saving', async () => {
+  const forced: boolean[] = []
   const { t, keys, area } = await open('keep me', {
-    width: 60,
-    onQuit: () => {
-      throw new Error('EACCES: permission denied')
+    width: 100,
+    onQuit: (_, force) => {
+      forced.push(force)
+      return force ? undefined : 'EACCES: permission denied'
     },
   })
   keys.pressKey('q', { ctrl: true })
   await settle(t)
-  expect(t.captureCharFrame()).toContain("Couldn't save: EACCES: permission denied")
+  expect(t.captureCharFrame()).toContain('Not saved. ctrl+q again quits without saving · EACCES: permission denied')
   expect(area().plainText).toBe('keep me')
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(forced).toEqual([false, true])
+})
+
+test('a held ctrl+q (a key repeat) never answers the ask', async () => {
+  const forced: boolean[] = []
+  const { t } = await open('keep me', {
+    width: 80,
+    kitty: true,
+    onQuit: (_, force) => {
+      forced.push(force)
+      return 'ENOSPC'
+    },
+  })
+  // kitty: ctrl+q pressed, then repeated twice.
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[113;5u'))
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[113;5:2u'))
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[113;5:2u'))
+  await settle(t)
+  expect(forced).toEqual([false])
+})
+
+test('news from the keeper replaces the ask, and the next ctrl+q saves rather than quitting unsaved', async () => {
+  const forced: boolean[] = []
+  const { t, keys, ready } = await open('keep me', {
+    width: 80,
+    onQuit: (_, force) => {
+      forced.push(force)
+      return 'ENOSPC'
+    },
+  })
+  keys.pressKey('q', { ctrl: true })
+  ready.show?.({ kind: 'failed', why: 'ENOSPC' })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(forced).toEqual([false, false])
+})
+
+test('the quit ask stays in view on a narrow window, whatever the reason', async () => {
+  const { t, keys } = await open('keep me', {
+    width: 50,
+    onQuit: () => "EACCES: permission denied, open '/a/very/long/path/to/the/scratch/folder/scratch.md'",
+  })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(t.captureCharFrame().split('\n')[9]).toContain('ctrl+q again quits without saving')
+})
+
+test('any other key between the two ctrl+q disarms the quit without saving', async () => {
+  const forced: boolean[] = []
+  const { t, keys } = await open('keep me', {
+    width: 80,
+    onQuit: (_, force) => {
+      forced.push(force)
+      return 'ENOSPC'
+    },
+  })
+  keys.pressKey('q', { ctrl: true })
+  keys.pressArrow('left')
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(forced).toEqual([false, false])
+})
+
+test("the keeper's news reaches the status line: a failed save in the error tone, a conflict copy by name", async () => {
+  const { t, ready } = await open('page', { width: 80 })
+  ready.show?.({ kind: 'failed', why: 'ENOSPC: no space left on device' })
+  await settle(t)
+  const status = () => t.captureCharFrame().split('\n')[9] ?? ''
+  expect(status()).toStartWith(STATUS.failed('ENOSPC: no space left on device'))
+  // Drawn in the terminal's red, not dim.
+  const spans = t.captureSpans().lines[9]?.spans ?? []
+  expect(spans.find(span => span.text.includes("Couldn't save"))?.fg).toEqual(RGBA.fromIndex(1))
+  ready.show?.({ kind: 'conflict', copy: 'scratch.20261130T141502Z.md' })
+  await settle(t)
+  expect(status()).toStartWith(STATUS.conflict('scratch.20261130T141502Z.md'))
+})
+
+test('typing reports each change to the keeper', async () => {
+  const { t, keys, ready } = await open()
+  await settle(t)
+  const before = ready.changes
+  await keys.typeText('abc')
+  await settle(t)
+  expect(ready.changes - before).toBe(3)
+})
+
+test('read-only: says so on the status line, takes moves but no typing, Enter, deleting or paste', async () => {
+  const { t, keys, area } = await open('one\ntwo', { width: 60, readOnly: STATUS.readOnlyHere })
+  expect(t.captureCharFrame().split('\n')[9]).toStartWith(STATUS.readOnlyHere)
+  await keys.typeText('typed')
+  keys.pressEnter()
+  keys.pressBackspace()
+  keys.pressKey('d', { ctrl: true })
+  await keys.pasteBracketedText('pasted')
+  await settle(t)
+  expect(area().plainText).toBe('one\ntwo')
+  keys.pressArrow('down')
+  keys.pressKey('e', { ctrl: true })
+  await settle(t)
+  expect(area().cursorOffset).toBe(7)
+  // OpenTUI's own moves too: ctrl+b back one, and shift+← selects.
+  keys.pressKey('b', { ctrl: true })
+  keys.pressArrow('left', { shift: true })
+  await settle(t)
+  expect(area().cursorOffset).toBe(5)
+  expect(area().getSelectedText()).toBe('w')
+  // undo (ctrl+-) and deleting a word change nothing.
+  keys.pressKey('-', { ctrl: true })
+  keys.pressKey('w', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('one\ntwo')
+})
+
+test("another editor's version replaces the text and keeps the cursor's line where it still exists", async () => {
+  const { t, area, ready } = await open('alpha\nbeta\ngamma', { cursor: 8 })
+  ready.page?.replace('ALPHA\nB\ngamma\ndelta')
+  await settle(t)
+  expect(area().plainText).toBe('ALPHA\nB\ngamma\ndelta')
+  // Line 1, column 2 cut to the line's length (1).
+  expect(ready.page?.cursor()).toBe(7)
+})
+
+test('keepLine: the same line and column, the column cut to the line, else the end of the page', () => {
+  expect(keepLine('ab\ncd\nef', 4, 'xx\nyy\nzz')).toBe(4)
+  expect(keepLine('ab\ncdef', 7, 'ab\nc')).toBe(4)
+  expect(keepLine('a\nb\nc', 4, 'only')).toBe(4)
+  expect(keepLine('', 0, 'new')).toBe(0)
 })

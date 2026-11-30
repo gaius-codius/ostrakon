@@ -547,7 +547,7 @@ Counting `ctrl+x s` as two keystrokes.
 
 A free-form page in the terminal for thinking in plain text. Any line or selection can be sent to ostrakon as a note. The page belongs to the scratchpad. Only what you send becomes a note.
 
-**Built so far:** opening, editing and quitting the page (§14.2, §14.3, the moves in §14.8, §14.9). Autosave, the lock, undo, copy and send are designed here and not built yet (#157).
+**Built so far:** opening, editing and quitting the page (§14.2, §14.3, the moves in §14.8, §14.9), autosave and saving on signals (§14.4), the lock and edits from outside (§14.5). Undo, copy and send are designed here and not built yet (#157).
 
 ### 14.1 Jobs
 
@@ -575,22 +575,27 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 
 ### 14.4 Saving
 
-- **Autosave:** 500 ms after the last change. Write a temp file in the same folder, then rename it over `scratch.md` (§6.2).
+- **Autosave:** 500 ms after the last change, and at least once a second while typing goes on, so a long burst of typing is never more than a second from the disk. Write a temp file in the same folder, then rename it over `scratch.md` (§6.2). The cursor is written beside it.
+- **Every save reads the disk first**, whatever its size and mtime say (a sync tool can put an old mtime back). Our own write is read back after the rename; another writer's version found there is copied aside at once and ours written again, and a page that keeps changing under every save counts as a failed save. Another editor's version found then is handled as in §14.5, so an edit made between two polls is never written over.
 - **Untouched:** a page with no changes since it was opened isn't written on quit (only the cursor is), so quitting a window left open never puts an older page back over a newer one.
-- **Line endings:** the editor holds lines with `\n`. A page saved with CRLF throughout is written back with CRLF; a page with mixed endings is taken as it comes.
-- **On exit:** save at once on `ctrl+q` (built), SIGTERM, SIGHUP (window closed) and SIGINT, then restore the terminal and exit 0.
-- **SIGKILL** can't be caught. You lose at most the last 500 ms of typing, and the terminal is left in the alternate screen with the mouse on (`reset` fixes it). Accepted.
-- **A save fails** (disk full, permissions): the status line says so in the error tone and keeps retrying every 5 s. The text stays in memory, and quitting asks before it discards anything.
+- **Line endings:** the editor holds lines with `\n`, as OpenTUI's textarea does: it turns `\r\n` and a lone `\r` into `\n` and drops a byte-order mark. The page is compared in that form, so such a page isn't rewritten when nothing was typed. A page saved with CRLF throughout is written back with CRLF, and a byte-order mark is kept; once edited, a page with mixed endings is written with `\n`.
+- **On exit:** save at once on `ctrl+q`, SIGTERM, SIGHUP (window closed), SIGINT and SIGQUIT (and SIGABRT, SIGPIPE, SIGBUS), give the lock back, then restore the terminal and exit 0. OpenTUI's own handler for these signals only restores the terminal and doesn't exit, so the scratchpad takes them all from it (`exitSignals: []`), from before it takes the lock, and saves before anything touches the terminal: after SIGHUP there may be no terminal left. A held `ctrl+q` (a key repeat) never answers the ask below.
+- **SIGKILL** can't be caught. You lose at most the last second of typing, and the terminal is left in the alternate screen with the mouse on (`reset` fixes it). Accepted.
+- **A save fails** (disk full, permissions): the status line says so in the error tone (the terminal's red) and keeps retrying every 5 s. The text stays in memory. `ctrl+q` tries once more; if that fails too the status line says `⚠ Not saved. ctrl+q again quits without saving · <why>` (the ask first, so a long reason can't push it off), and a second `ctrl+q` quits without saving. Any other key in between cancels that. A signal can't ask: it tries once and quits.
 
 ### 14.5 One instance, and edits from outside
 
-- **Lock:** on open, take `scratch.lock` in the page's folder with an atomic `mkdir`, writing the owner's PID and host, as the store does (§6.2).
-  - If a live process holds it, open the page **read-only** and say so on the status line. Don't wait for the lock.
-  - If the owner is gone (the PID isn't running on this host), take the lock over.
-  - Release it on every exit path in §14.4.
+- **Lock:** on open, take `scratch.lock` in the page's folder with an atomic `mkdir`, and an `owner` file naming a random token, the PID, the host and the process's start time (from `ps`, in UTC, so a window started with another `TZ` reads it the same), as the store does (§6.2). The `owner` file is created exclusively, so a window stalled between its `mkdir` and that write never writes over a newer owner. Code: `scratch/lock.ts`.
+  - If a live process holds it, open the page **read-only** and say so on the status line ("Read-only: open in another window.", or "open on <host>." for a lock from another machine). Don't wait for the lock.
+  - **Read-only** takes the moves and selecting, but no typing, Enter, deleting or paste. It reloads the owner's saves as they land, and writes nothing, not even the cursor. It doesn't take the lock when the owner quits; open it again for that.
+  - If the owner is gone (its PID isn't running on this host, or is running but started at another time, so the PID was reused), take the lock over. A failed lookup never counts as gone, and a lock from another host is never taken over: its processes can't be looked up from here. A lock with no `owner` file is taken over after 60 s. Two windows taking over one dead lock at once go through a guard named after it, so only one gets it; a guard is a lock too, cleared only once its own owner is gone.
+  - If the lock can't be made at all (no permission), open read-only and say why.
+  - Release it on every exit path in §14.4, and on any other process exit as a backstop.
 - **Changes from another editor** (nvim, Obsidian), noticed by polling the file's mtime and size every 2 s, as §6.4 polls notes:
-  - With no unsaved changes, reload from disk and keep the cursor's line if it still exists.
-  - With unsaved changes, keep ours and save it. Copy the disk version to `scratch.<UTC stamp>.md` next to it, and say so on the status line. Neither side is lost.
+  - A file changed in the last 3 s is read again on each poll whatever its stamp, since mtimes can be coarse (§6.4). A page that is a symlink is checked where it points.
+  - With no unsaved changes, reload from disk and keep the cursor's line and column if the line still exists (the column cut to its length), else go to the end. The status line says "Reloaded: changed on disk."
+  - With unsaved changes, keep ours and save it. Copy the disk version to `scratch.<UTC stamp>.md` next to it (next to the file a symlinked page points to, where that editor sees it; `scratch.20261130T141502Z.md`: no colons, which some sync tools refuse; `-2`, `-3` for a second in the same second, never over a file that's there), and say so on the status line. Neither side is lost.
+  - A page removed from disk while the window holds text is written again from the window.
 
 ### 14.6 Sending to ostrakon
 
@@ -647,7 +652,7 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
 ### 14.9 Look
 
 - Uses the pane's tokens from `plugin/src/ui/look.ts` (colours, glyphs, the shard). The terminal's own background, with no fill.
-- Layout: the page fills the window. One status line at the bottom shows the last result (sent, copied, saved, error) or the key hint, and the project a send would go to. Built so far: the hint (`✎ scratch · ctrl+g keys · ctrl+q quit`), and `⚠ Couldn't save: <why>` when the save on `ctrl+q` fails, which keeps the page open.
+- Layout: the page fills the window. One status line at the bottom shows the last result (sent, copied, saved, error) or the key hint, and the project a send would go to. Built so far: the hint (`✎ scratch · ctrl+g keys · ctrl+q quit`, dim), `⚠ Couldn't save: <why>` in the terminal's red while saves fail, `Saved.` once one works again, the read-only and reload lines of §14.5, and `Changed on disk too. That version is in <copy>.` `Saved.` and the reload line give way to the hint after 3 s; the others stay until the next news.
 - The key help takes the page's place rather than drawing over it: a box with no fill shows what's under it, and the page keeps the terminal's own background.
 - Soft wrap at word boundaries (`wrapMode: word`). Wrapping is visual only; the file keeps its lines.
 - Copy rules from CONTRIBUTING apply: short and literal. For example "Saved to cc.", "Copied 19 characters.", "Read-only: open in another window."
@@ -670,6 +675,6 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
 ### 14.12 Verification
 
 - Unit tests with OpenTUI's test renderer (`@opentui/react/test-utils`): typing, newline on Enter, wrap, undo grouping, selection, send (`jot()` with fake deps), copy (with a fake `wl-copy` that leaves a child holding stdout open, the case that froze the spike), and read-only when locked.
-- Save tests: autosave timing, a save on SIGTERM and SIGHUP, the conflict copy on an outside edit, and stale-lock takeover.
-- A real-terminal check, `tools/screens/scratch.sh` (its own tmux server, page folder and `HOME`): open, type, the key help, quit. Then it checks that the terminal is restored (tmux's `alternate_on`, `mouse_any_flag` and `cursor_flag` are `0 0 1`), that the page is saved as typed, and that a second open puts the cursor where it was left. It prints how long the page took to appear. Send and copy join it as they're built.
+- Save tests (`scratch/keeper.test.ts`, `scratch/lock.test.ts`): autosave timing, a failing save and its retries, reload and the conflict copy on an outside edit, read-only, and stale-lock takeover.
+- A real-terminal check, `tools/screens/scratch.sh` (its own tmux server, page folder and `HOME`): open, type, the key help, quit; autosave while open, a second window opening read-only, an outside edit reloading, SIGTERM, SIGHUP, SIGINT and SIGQUIT each saving and restoring the terminal, and closing the window saving. Then it checks that the terminal is restored (tmux's `alternate_on`, `mouse_any_flag` and `cursor_flag` are `0 0 1`), that the page is saved as typed, and that a second open puts the cursor where it was left. It prints how long the page took to appear. Send and copy join it as they're built.
 - Never touch the user's real clipboard, notes or hub in tests.

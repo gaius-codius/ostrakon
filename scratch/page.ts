@@ -1,8 +1,8 @@
 // The scratch page on disk (SPEC §14.3): `scratch.md` and the cursor's `.scratch.state.json`, in a
 // folder of their own, apart from the notes, so neither the folder adapter nor the hub sees them.
 
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 
 export const PAGE = 'scratch.md'
 export const STATE = '.scratch.state.json'
@@ -17,13 +17,26 @@ export const scratchDir = (env: Env, home: string) => {
   return join(data, 'ostrakon', 'scratch')
 }
 
-// The page as it was saved, or empty when there's none yet. Any other failure (a folder in its
-// place, no permission) is thrown: opening an empty page over one that exists would lose it on quit.
-export const readPage = (dir: string) => {
+// The page as it is on disk, or undefined when there's none. Any other failure (a folder in its
+// place, no permission) is thrown: opening an empty page over one that exists would lose it.
+export const readPageIfThere = (dir: string) => {
   try {
     return readFileSync(join(dir, PAGE), 'utf8')
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return ''
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw e
+  }
+}
+export const readPage = (dir: string) => readPageIfThere(dir) ?? ''
+
+// The page's size and mtime, through a symlink to the file it names; undefined when there's none.
+export type Stamp = { size: number; mtimeMs: number }
+export const statPage = (dir: string): Stamp | undefined => {
+  try {
+    const { size, mtimeMs } = statSync(join(dir, PAGE))
+    return { size, mtimeMs }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw e
   }
 }
@@ -44,13 +57,28 @@ export const readCursor = (dir: string, text: string) => {
 // mid-write leaves the old page whole. A page that is a symlink (into a notes vault, say) is
 // written where it points, so the link stays; the file keeps its permissions, and a new one is
 // the owner's alone (0600).
+// A symlink's file, even one that's gone for now: a page written again after its file went stays a
+// link, rather than a file put in the link's place.
+const target = (path: string) => {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return path
+  } catch {
+    return path
+  }
+  try {
+    return realpathSync(path)
+  } catch {
+    return resolve(dirname(path), readlinkSync(path))
+  }
+}
+
 const writeAtomic = (dir: string, name: string, data: string) => {
   // The folder too is the owner's alone when it's made here.
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   let path = join(dir, name)
   let mode = 0o600
   try {
-    if (lstatSync(path).isSymbolicLink()) path = realpathSync(path)
+    path = target(path)
     mode = statSync(path).mode & 0o777
   } catch (e) {
     // No file yet (or a link to one that's gone): a new file. Anything else is the write's to report.
@@ -67,16 +95,58 @@ const writeAtomic = (dir: string, name: string, data: string) => {
   }
 }
 
-// The editor holds lines with \n alone. A page saved with CRLF endings throughout keeps them.
-const usesCrlf = (onDisk: string) => onDisk.includes('\r\n') && !/(^|[^\r])\n/.test(onDisk)
-export const forEditor = (onDisk: string) => (usesCrlf(onDisk) ? onDisk.replaceAll('\r\n', '\n') : onDisk)
-const forDisk = (text: string, onDisk: string) => (usesCrlf(onDisk) ? text.replaceAll('\n', '\r\n') : text)
+// The editor holds lines with \n alone, as the textarea does: it turns \r\n and a lone \r into \n
+// and drops a leading byte-order mark. The page's text is compared in that form, so a page with
+// any of these isn't taken as changed when nothing was typed. A page saved with CRLF endings
+// throughout keeps them, and one with a byte-order mark keeps it; mixed endings become \n.
+const BOM = '\uFEFF'
+const usesCrlf = (onDisk: string) => onDisk.includes('\r\n') && !/(^|[^\r])\n/.test(onDisk) && !/\r(?!\n)/.test(onDisk)
+export const forEditor = (onDisk: string) => (onDisk.startsWith(BOM) ? onDisk.slice(1) : onDisk).replaceAll(/\r\n?/g, '\n')
+// The text as it goes to disk, in the line endings of the page last read or written.
+export const forDisk = (text: string, onDisk: string) => `${onDisk.startsWith(BOM) ? BOM : ''}${usesCrlf(onDisk) ? text.replaceAll('\n', '\r\n') : text}`
 
-// The page exactly as typed (no front matter, no added newline), then the cursor beside it.
-// `onDisk` is the page as it was opened: an untouched page isn't written at all, so quitting a
-// window left open never puts back an older page over a newer one saved since.
-export const savePage = (dir: string, text: string, cursor: number, onDisk?: string) => {
-  const page = onDisk === undefined ? text : forDisk(text, onDisk)
-  if (page !== onDisk) writeAtomic(dir, PAGE, page)
-  writeAtomic(dir, STATE, `${JSON.stringify({ cursor })}\n`)
+// The page exactly as given (no front matter, no added newline).
+export const writePage = (dir: string, page: string) => writeAtomic(dir, PAGE, page)
+
+// Where the cursor was left, beside the page.
+export const writeCursor = (dir: string, cursor: number) => writeAtomic(dir, STATE, `${JSON.stringify({ cursor })}\n`)
+
+// `scratch.20261130T141502Z.md`: a UTC stamp with no colons, which some sync tools refuse.
+export const conflictName = (at: Date, n = 1) =>
+  `scratch.${at
+    .toISOString()
+    .replace(/\.\d+Z$/, 'Z')
+    .replaceAll(/[-:]/g, '')}${n > 1 ? `-${n}` : ''}.md`
+
+// A copy of another editor's version of the page next to it (next to the file a symlinked page
+// points to, where that editor sees it), under a name nothing holds yet: a temp file, then a hard
+// link, which never replaces a file that's there. A filesystem without hard links (exFAT, some
+// FUSE mounts) gets an exclusive create instead, which never replaces one either, though a crash
+// mid-write can leave the copy short. Returns its name, or its path when it isn't in `dir`.
+export const writeConflictCopy = (dir: string, page: string, at: Date) => {
+  const home = dirname(target(join(dir, PAGE)))
+  const tmp = join(home, `.scratch.conflict.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+  writeFileSync(tmp, page, { mode: 0o600 })
+  let canLink = true
+  try {
+    for (let n = 1; ; n += 1) {
+      const name = conflictName(at, n)
+      const path = join(home, name)
+      try {
+        if (canLink) linkSync(tmp, path)
+        else writeFileSync(path, page, { mode: 0o600, flag: 'wx' })
+        return home === dir ? name : path
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code
+        if (canLink && code !== 'EEXIST') {
+          canLink = false
+          n -= 1
+          continue
+        }
+        if (code !== 'EEXIST' || n >= 99) throw e
+      }
+    }
+  } finally {
+    rmSync(tmp, { force: true })
+  }
 }
