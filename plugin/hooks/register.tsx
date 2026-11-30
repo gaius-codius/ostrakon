@@ -1886,6 +1886,9 @@ export const register: Register = (on, options) => {
     const ended = await next(e)
     await update($, turns, ending.facts)
     await setPane($, state => ({ ...state, drawn: emptiedAfter(before.drawn) }))
+    // The sync loops live on, but each publishes its status only when it changes: say it again,
+    // or the footer forgets an offline hub or a refused note until something changes.
+    for (const syncing of syncs) await setSyncState($, syncing, () => ({ isOn: true, ...syncing.sync.status() }))
     $.clock.after(100, () => {
       storeIO($)
         .then(store.loadAll)

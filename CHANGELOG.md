@@ -28,6 +28,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Fixed
 
+- After `/clear` or `/resume`, the pane's footer still says the hub is offline, refused the token or refused a note. It went blank until something changed.
 - `ostrakon jot` and `ostrakon scratch` no longer read a `.env` file in the folder you run them from, so its `OSTRAKON_HUB_URL` can't send your notes to another hub.
 - In the pane, Enter pressed straight after ↓ or `j` acts on the row the move went to, even when the list scrolls.
 - In the pane, the selected row and the keyboard focus no longer end up a row apart after `g` or another move scrolls a long list, so Enter acts on the row that's highlighted.

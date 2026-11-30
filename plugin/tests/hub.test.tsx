@@ -127,3 +127,62 @@ test('a hub out of reach is only the footer, never the load report', { options: 
   await clock.advance(4100)
   expect(reportOf(dir).problems).toEqual([])
 })
+
+// The kit keeps $.state across session.end; /clear and /resume reset it. From the end on, until
+// the mod writes them again, the footer's sync values read as never written, as after the reset.
+const resetSyncOnEnd = (on: Parameters<typeof startSession>[1]) => {
+  const reset = new Set<string>()
+  on('session.end', (_, e) => {
+    reset.add('sync')
+    reset.add('mirror')
+    return { sessionId: e.sessionId }
+  })
+  on('state.get', async (_, e, next) => {
+    const answer = await next(e)
+    if (!reset.has((e as { key?: string }).key ?? '') || answer.value === undefined) return answer
+    return { value: { version: answer.value.version, value: undefined } }
+  })
+  on('state.set', async (_, e, next) => {
+    const set = await next(e)
+    if (set.value?.isSet) reset.delete((e as { key?: string }).key ?? '')
+    return set
+  })
+}
+
+for (const reason of ['clear', 'resume'] as const) {
+  test(`after /${reason} the footer still says the hub is unreachable`, { options: HUB }, async ($, on) => {
+    const dir = new MemDir()
+    put(dir, MINE, 'a local note', CC, 5)
+    on('http.fetch', () => ({ deny: 'connect ECONNREFUSED' }))
+    resetSyncOnEnd(on)
+    const { clock } = await startSession($, on, dir)
+    await clock.advance(10)
+    await $.session.end({ reason, sessionId: 'sess-1' } as never)
+    const ui = await mountPane($)
+    expect(await texts(ui)).toContain('hub offline · 1 queued')
+    await ui.unmount()
+  })
+}
+
+test("after /clear the footer still gives the hub's reason for a note it refused", { options: HUB }, async ($, on) => {
+  const dir = new MemDir()
+  put(dir, MINE, 'a local note', CC, 5)
+  const waiting: (() => void)[] = []
+  on('http.fetch', async ($, e) => {
+    if (e.url.includes('/api/notes')) {
+      const notes = (JSON.parse(bodyText(e.init?.body)) as { notes: Note[] }).notes
+      const rejected = notes.map(note => ({ id: note.id, reason: 'too long: a note holds at most 64 KB' }))
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], rejected, cursor: 1 }) } }
+    }
+    if (e.url.includes('wait=25')) await new Promise<void>(resolve => waiting.push(resolve))
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], cursor: 1 }) } }
+  })
+  resetSyncOnEnd(on)
+  const { clock } = await startSession($, on, dir)
+  await clock.advance(10)
+  await $.session.end({ reason: 'clear', sessionId: 'sess-1' } as never)
+  const ui = await mountPane($)
+  expect((await texts(ui)).find(text => text.startsWith('hub refused'))).toMatch(/^hub refused: too long.*· 1 queued$/)
+  await ui.unmount()
+  for (const release of waiting) release()
+})
