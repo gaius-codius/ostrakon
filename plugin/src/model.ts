@@ -81,42 +81,119 @@ export const cells = (text: string) => {
   return sum
 }
 
-// Cuts to `width` terminal cells, by whole clusters.
+// One cluster at a time, so a measure stops where it has seen enough: a row or a preview of a
+// 64 KB note needs only its first few hundred (#191).
+// It segments the text in growing pieces, since segmenting even lazily first reads it all. Each
+// piece's last cluster may run on past it, so the next piece starts there; the clusters before it
+// are final, as a break depends only on what comes before it and the next character.
+function* clusters(text: string): Generator<string> {
+  if (!segmenter) {
+    yield* text
+    return
+  }
+  let at = 0
+  for (let size = 256; at < text.length; size *= 2) {
+    // Never between a surrogate pair: half a character would end the cluster before it.
+    const cutAt = Math.min(text.length, at + size)
+    const end = cutAt < text.length && /[\uD800-\uDBFF]/.test(text[cutAt - 1] ?? '') ? cutAt + 1 : cutAt
+    let last = ''
+    let lastAt = at
+    for (const part of segmenter.segment(text.slice(at, end))) {
+      if (last !== '') yield last
+      last = part.segment
+      lastAt = at + part.index
+    }
+    if (end === text.length) {
+      yield last
+      return
+    }
+    at = lastAt
+  }
+}
+
+// Whether `text` takes more than `width` cells, read only as far as that's known.
+const isWider = (text: string, width: number) => {
+  let used = 0
+  for (const cluster of clusters(text)) {
+    used += clusterCells(cluster)
+    if (used > width) return true
+  }
+  return false
+}
+
+// Cuts to `width` terminal cells, by whole clusters, reading the text only past the cut by one.
 export const cut = (text: string, width: number) => {
   if (width <= 0) return ''
-  if (cells(text) <= width) return text
   let kept = ''
   let used = 0
-  for (const cluster of clustersOf(text)) {
+  let seen = 0
+  let isFull = false
+  for (const cluster of clusters(text)) {
     const size = clusterCells(cluster)
-    if (used + size > width - 1) break
+    seen += size
+    // A cut word ends at the …; a cut space doesn't sit in front of it.
+    if (seen > width) return `${kept.trimEnd()}${GLYPH.more}`
+    if (isFull || used + size > width - 1) {
+      isFull = true
+      continue
+    }
     kept += cluster
     used += size
   }
-  // A cut word ends at the …; a cut space doesn't sit in front of it.
-  return `${kept.trimEnd()}${GLYPH.more}`
+  return text
 }
 
-// Wraps at spaces to `width` cells; a word wider than a line breaks between clusters.
-export const wrap = (text: string, width: number) => {
+// cut(oneLine(text), width), reading the text's lines only until the cut is known: a row shows
+// a few dozen cells of a note that may hold 64 KB (#191).
+export const cutLine = (text: string, width: number) => {
+  let joined = ''
+  let isPast = false
+  let at = 0
+  while (at <= text.length && !isPast) {
+    const end = text.indexOf('\n', at)
+    const stop = end === -1 ? text.length : end
+    const line = text.slice(at, stop).trim()
+    at = stop + 1
+    if (line === '') continue
+    joined = joined === '' ? line : `${joined} ${line}`
+    isPast = isWider(joined, width)
+  }
+  return cut(joined, width)
+}
+
+// Wraps at spaces to `width` cells; a word wider than a line breaks between clusters. With a
+// `limit`, it stops after that many lines, the same as the full wrap's first ones, and reads the
+// text only that far: a preview shows a few lines of a note that may hold 64 KB (#191).
+export const wrap = (text: string, width: number, limit = Number.POSITIVE_INFINITY) => {
   const room = Math.max(1, width)
   const out: string[] = []
-  for (const paragraph of text.split('\n')) {
+  const isDone = () => out.length >= limit
+  let at = 0
+  while (at <= text.length && !isDone()) {
+    const end = text.indexOf('\n', at)
+    const stop = end === -1 ? text.length : end
+    const paragraph = text.slice(at, stop)
+    at = stop + 1
     let line = ''
-    for (const word of paragraph.split(/(\s+)/)) {
-      if (cells(line + word) > room && line.trim() !== '') {
+    // Words and the runs of spaces between them, one at a time.
+    const pieces = /\s+|\S+/g
+    for (let found = pieces.exec(paragraph); found !== null && !isDone(); found = pieces.exec(paragraph)) {
+      const word = found[0]
+      if (isWider(line + word, room) && line.trim() !== '') {
         out.push(line.trimEnd())
+        if (isDone()) break
         line = word.trimStart()
       } else line += word
-      if (cells(line) <= room) continue
+      if (!isWider(line, room)) continue
       // Too wide even alone: break it between clusters, in one pass. Measuring what's left after
       // each line made a 70 KB run without spaces take seconds (#180).
       let head = ''
       let used = 0
-      for (const cluster of clustersOf(line)) {
+      for (const cluster of clusters(line)) {
         const size = clusterCells(cluster)
         if (used + size > room && head !== '') {
           out.push(head)
+          if (isDone()) break
           head = ''
           used = 0
         }
@@ -124,13 +201,13 @@ export const wrap = (text: string, width: number) => {
         used += size
       }
       // A single cluster wider than the line (a wide character at width one) still gets a line.
-      if (used > room) {
+      if (used > room && !isDone()) {
         out.push(head)
         head = ''
       }
       line = head
     }
-    out.push(line.trimEnd())
+    if (!isDone()) out.push(line.trimEnd())
   }
   return out
 }
@@ -742,11 +819,18 @@ export const ISSUE_KEY = 'o'
 export const sheetOmits = (line: Line | undefined, picks = 0) =>
   line?.kind === 'note' && !keysFor({ kind: 'line', line, picks }).some(key => key.action === 'issue') ? [ISSUE_KEY] : []
 
-// A status cut to `room` cells, keeping its ` · 3 queued` (a mirror's long path goes first).
+// A status cut to `room` cells, keeping its ` · 3 queued` (a mirror's long path goes first). A
+// refusal with no room for some of its reason after `hub refused: ` drops that lead: in a narrow
+// pane `too long` matters more, and the colour already says it's a problem (#192).
+const REASON_MIN = 8
 const cutStatus = (text: string, room: number) => {
+  if (cells(text) <= room) return text
   const queued = / · \d+ queued$/.exec(text)?.[0] ?? ''
-  if (cells(text) <= room || queued === '' || room - cells(queued) < 4) return cut(text, room)
-  return `${cut(text.slice(0, -queued.length), room - cells(queued))}${queued}`
+  const lead = /^\S+ refused: /.exec(text)?.[0] ?? ''
+  const left = room - cells(queued)
+  const said = lead !== '' && left - cells(lead) < REASON_MIN ? text.slice(lead.length) : text
+  if (queued === '' || left < 4) return cut(said, room)
+  return `${cut(said.slice(0, -queued.length), left)}${queued}`
 }
 
 // Footer statuses ([text, colour]) within `room` cells, two between them: cut, never wrapped, and

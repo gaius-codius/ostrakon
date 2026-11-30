@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 
 import type { Note } from '../types'
 import { MemDir } from './memdir'
-import { bodyText, CC, mountPane, noteIn, put, startSession, texts } from './world'
+import { bodyText, CC, PANE, mountPane, noteIn, put, startSession, texts } from './world'
 
 const HUB = { hubUrl: 'https://hub.test/', hubToken: 'secret' }
 const PHONE = '01JA7K2M3Q9X4ZB6C8D0EFGH9P'
@@ -63,6 +63,29 @@ test('the footer says when the hub is unreachable and how much waits for it', { 
   const ui = await mountPane($)
   expect(await texts(ui)).toContain('hub offline · 1 queued')
   await ui.unmount()
+})
+
+test('in a 48-column pane the footer still says the hub refused a note as too long, and that it is queued (#192)', { options: HUB }, async ($, on) => {
+  const dir = new MemDir()
+  put(dir, MINE, 'a local note', CC, 5)
+  const waiting: (() => void)[] = []
+  on('http.fetch', async ($, e) => {
+    if (e.url.includes('/api/notes')) {
+      const notes = (JSON.parse(bodyText(e.init?.body)) as { notes: Note[] }).notes
+      const rejected = notes.map(note => ({ id: note.id, reason: 'too long: a note holds at most 64 KB' }))
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], rejected, cursor: 1 }) } }
+    }
+    if (e.url.includes('wait=25')) await new Promise<void>(resolve => waiting.push(resolve))
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], cursor: 1 }) } }
+  })
+  const { clock } = await startSession($, on, dir)
+  await clock.advance(10)
+  // The pane is a column narrower than the body.
+  const ui = await $.ui.mount({ plugin: 'ostrakon', surface: 'terminal', ...PANE, props: { ...PANE.props, bodyColumns: 49 } })
+  // `hub refused:… · 1 queued` before: no room was left for the reason.
+  expect(await texts(ui)).toContain('too long: a… · 1 queued')
+  await ui.unmount()
+  for (const release of waiting) release()
 })
 
 test("a note the hub refuses shows the hub's reason in the footer, stays queued and isn't sent again", { options: HUB }, async ($, on) => {

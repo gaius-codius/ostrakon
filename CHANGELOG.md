@@ -38,6 +38,8 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 - In the pane, `g` and ↓ pressed together go to the top and then one row down. Before, the ↓ went one row down from where you were, and the `g` was lost.
 - In the pane, `g` from the bottom row no longer sometimes leaves the list on the bottom row with the keyboard focus on the top row.
 - In the pane, a note holding one very long run with no spaces (a pasted blob, a minified line), or a long run of spaces or tabs, no longer stops the pane from opening and gets the mod unloaded.
+- In the pane, moving through the list stays quick with a very long note in it (up to 64 KB). Each key took up to a third of a second, since the rows and the preview read the whole note.
+- In a narrow pane, a note the hub refuses shows the reason in the footer (`too long: a… · 1 queued`). Before, the reason was cut away.
 
 ## [0.11.0] - 2026-11-14
 

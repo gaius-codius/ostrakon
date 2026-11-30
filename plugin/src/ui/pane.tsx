@@ -2,7 +2,7 @@ import type { Elements } from 'claude-code'
 
 import type { Note, NoteProblem, NoteProject, PaneState } from '../../types'
 import type { Action, Ctx, Focus, Key, Line, Page } from '../model'
-import { ageOf, cells, cut, fitFooter, fitStatuses, footerPairs, groupLabel, isSheetPair, labelOf, oneLine, sheetLines, uniqueKeys, wrap } from '../model'
+import { ageOf, cells, cut, cutLine, fitFooter, fitStatuses, footerPairs, groupLabel, isSheetPair, labelOf, sheetLines, uniqueKeys, wrap } from '../model'
 import { CHORD, COLOUR, GLYPH, SHARD, TEXT, WIDTH, colourOf } from './look'
 import type { Tone } from './look'
 
@@ -152,7 +152,7 @@ const NoteRow = ({ el, view, line, slot, handlers }: { el: E; view: PaneView; li
   const [marker, markerColour] = markerOf(note, pane)
   const right = 1 + WIDTH.age
   const textWidth = view.width - TEXT_COLUMN - right
-  const text = cut(oneLine(note.text), textWidth)
+  const text = cutLine(note.text, textWidth)
   return (
     <Box key={`row-${slot}`} width={view.width} backgroundColor={isSelected ? COLOUR.band : undefined}>
       <Target el={el} view={view} id={slotKey(slot)} onPress={() => handlers.pressSlot(slot)} />
@@ -322,8 +322,10 @@ const Rule = ({ el, width, label, right }: { el: E; width: number; label?: strin
 
 // The rows a field takes: as many as its text wraps to beside the field's own hint, up to a few.
 // Never fewer than two: a field of one row holds one line, so Shift+Enter would start none.
-export const fieldRows = (text: string, width: number, isInline: boolean) =>
-  Math.min(isInline ? WIDTH.fieldRowsInline : WIDTH.fieldRows, Math.max(2, wrap(text, width - WIDTH.fieldHint).length))
+export const fieldRows = (text: string, width: number, isInline: boolean) => {
+  const most = isInline ? WIDTH.fieldRowsInline : WIDTH.fieldRows
+  return Math.min(most, Math.max(2, wrap(text, width - WIDTH.fieldHint, most).length))
+}
 
 // Docked, capture's field gives up rows before the footer does, down to two: its rules, the blank
 // under them, capture's top padding and the footer take six rows, and the hint keeps one.
@@ -502,8 +504,9 @@ const Preview = ({ el, view, note }: { el: E; view: PaneView; note: Note }) => {
   // Quoted: a dim bar down the left, the way the bundle shows what it will send. The bar sits
   // under the rows' text, so the preview reads as the selected row's.
   const width = Math.max(1, view.width - TEXT_COLUMN - 2)
-  const lines = wrap(note.text, width)
   const rows = previewLinesOf(view)
+  // One line past what shows says whether there's more, without wrapping the whole note.
+  const lines = wrap(note.text, width, rows + 1)
   const shown = lines.slice(0, rows)
   // A last line that fills the width gives up its end to the … rather than run past it.
   if (lines.length > rows) shown[shown.length - 1] = cut(`${shown[shown.length - 1] ?? ''}${GLYPH.more}`, width)
@@ -751,7 +754,7 @@ const Capture = ({ el, view }: { el: E; view: PaneView }) => {
       {capture.saved.slice(capture.saved.length - Math.min(keep, capture.saved.length)).map((text, i, saved) => (
         <Text>
           <Text color={i === saved.length - 1 ? COLOUR.saved : COLOUR.history}>{GLYPH.saved} </Text>
-          <Text dimColor={i !== saved.length - 1}>{cut(oneLine(text), view.width - 14)}</Text>
+          <Text dimColor={i !== saved.length - 1}>{cutLine(text, view.width - 14)}</Text>
           <Text dimColor> · just now</Text>
         </Text>
       ))}
@@ -779,7 +782,8 @@ const Bundle = ({ el, view, handlers, rows }: { el: E; view: PaneView; handlers:
   const fromOthers = [...new Set(others.map(note => labelOf(view.ctx, note.project)))]
   const { room, hasHeaderGap, hasIntroGap, hasSendGap } = bundleFit(rows, view.bundle.length, view.isInline)
   const lines = view.bundle.map(
-    note => `- ${note.project !== null && note.project.key !== view.ctx.current.key ? `[${labelOf(view.ctx, note.project)}] ` : ''}${oneLine(note.text)}`,
+    note =>
+      `- ${note.project !== null && note.project.key !== view.ctx.current.key ? `[${labelOf(view.ctx, note.project)}] ` : ''}${cutLine(note.text, view.width)}`,
   )
   const shown = lines.length > room ? [...lines.slice(0, room - 1), `${GLYPH.more} and ${lines.length - room + 1} more`] : lines
   return (
@@ -818,9 +822,16 @@ const Bundle = ({ el, view, handlers, rows }: { el: E; view: PaneView; handlers:
 // and where it came from. Docked, a blank follows the header; the last row says what's below.
 const readTextRows = (view: { isInline: boolean; bodyRows: number }) =>
   Math.max(1, view.bodyRows - (view.isInline ? FOOTER_ROWS : 1 + FOOTER_ROWS) - (view.isInline ? 2 : 3))
+// The reader counts every line for its ↓ count, so it wraps the whole note: once per note and
+// width, not on every key that scrolls it (#191).
+let readWrap = { text: '', width: 0, lines: [''] }
+const wrapForReading = (text: string, width: number) => {
+  if (readWrap.text !== text || readWrap.width !== width) readWrap = { text, width, lines: wrap(text, width) }
+  return readWrap.lines
+}
 export const readFit = (view: { isInline: boolean; bodyRows: number; width: number }, text: string, offset: number) => {
   const rows = readTextRows(view)
-  const all = wrap(text, Math.max(1, view.width - TEXT_COLUMN - 2))
+  const all = wrapForReading(text, Math.max(1, view.width - TEXT_COLUMN - 2))
   const max = Math.max(0, all.length - rows)
   const at = Math.max(0, Math.min(offset, max))
   return { lines: all.slice(at, at + rows), offset: at, max, above: at, below: Math.max(0, all.length - at - rows) }

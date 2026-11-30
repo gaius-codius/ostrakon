@@ -8,6 +8,9 @@ import {
   bundleText,
   carriedIn,
   cells,
+  clustersOf,
+  cut,
+  cutLine,
   dispatchText,
   fitFooter,
   fitOneLine,
@@ -345,6 +348,105 @@ describe('model', () => {
     expect(oneLine(`x${'\t'.repeat(70_000)}x`)).toBe(`x${'\t'.repeat(70_000)}x`)
     expect(performance.now() - started).toBeLessThan(1000)
     expect(oneLine(' a \n\t\n  b\tc \n')).toBe('a b\tc')
+  })
+
+  test('a row and a preview read a 64 KB note only as far as they show (#191)', () => {
+    const words = Array.from({ length: 12_000 }, (_, i) => `word${i % 10}`)
+      .join(' ')
+      .slice(0, 64 * 1024)
+    const run = 'y'.repeat(64 * 1024)
+    const started = performance.now()
+    // A docked pane's draw: fifty rows of the run, and the preview of each note.
+    for (let row = 0; row < 50; row++) expect(cutLine(run, 59)).toBe(`${'y'.repeat(58)}…`)
+    expect(wrap(words, 63, 7)).toHaveLength(7)
+    expect(wrap(run, 63, 7)).toEqual(Array.from({ length: 7 }, () => 'y'.repeat(63)))
+    // Cutting the fifty rows took about 265 ms, wrapping the words for the preview about 108.
+    expect(performance.now() - started).toBeLessThan(20)
+    // The first lines are the full wrap's: they depend only on the text before them.
+    expect(wrap(words, 63, 7)).toEqual(wrap(words.slice(0, 2000), 63).slice(0, 7))
+  })
+
+  test('the bounded cut, row cut and wrap give what the whole-text ones gave (#191)', () => {
+    // The measures as they were, reading the whole text.
+    const cellsOld = (text: string) => cells(text)
+    const cutOld = (text: string, width: number) => {
+      if (width <= 0) return ''
+      if (cellsOld(text) <= width) return text
+      let kept = ''
+      let used = 0
+      for (const cluster of clustersOf(text)) {
+        const size = cells(cluster)
+        if (used + size > width - 1) break
+        kept += cluster
+        used += size
+      }
+      return `${kept.trimEnd()}…`
+    }
+    const wrapOld = (text: string, width: number) => {
+      const room = Math.max(1, width)
+      const out: string[] = []
+      for (const paragraph of text.split('\n')) {
+        let line = ''
+        for (const word of paragraph.split(/(\s+)/)) {
+          if (cellsOld(line + word) > room && line.trim() !== '') {
+            out.push(line.trimEnd())
+            line = word.trimStart()
+          } else line += word
+          if (cellsOld(line) <= room) continue
+          let head = ''
+          let used = 0
+          for (const cluster of clustersOf(line)) {
+            const size = cells(cluster)
+            if (used + size > room && head !== '') {
+              out.push(head)
+              head = ''
+              used = 0
+            }
+            head += cluster
+            used += size
+          }
+          if (used > room) {
+            out.push(head)
+            head = ''
+          }
+          line = head
+        }
+        out.push(line.trimEnd())
+      }
+      return out
+    }
+    // Wide characters, emoji and joined sequences, flags, combining marks, a VS16 heart, tabs,
+    // carriage returns, newlines and spaces.
+    const parts = ['a', 'bc', ' ', '  ', '\t', '\n', '\r', '日', '🎉', '👩‍💻', '🇦🇺', 'e\u0301', '\u0301', '❤️', '\u200b', '-']
+    let seed = 191
+    const next = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      return seed
+    }
+    for (let round = 0; round < 10_000; round++) {
+      // Now and then a long one, which the bounded measures segment in pieces.
+      const length = round % 50 === 0 ? 200 + (next() % 1000) : next() % 24
+      const text = Array.from({ length }, () => parts[next() % parts.length]).join('')
+      const width = round % 50 === 0 ? next() % 400 : (next() % 10) - 1
+      expect(cut(text, width)).toBe(cutOld(text, width))
+      expect(cutLine(text, width)).toBe(cutOld(oneLine(text), width))
+      const whole = wrapOld(text, width)
+      expect(wrap(text, width)).toEqual(whole)
+      const limit = next() % 5
+      expect(wrap(text, width, limit)).toEqual(whole.slice(0, limit))
+    }
+  })
+
+  test('in the narrowest footer a refusal still says the note is too long, and how many are queued (#192)', () => {
+    const refused = 'hub refused: too long: a note holds at most 64 KB · 1 queued'
+    // At 48 columns and under, a status gets 24 cells.
+    const [narrow] = fitStatuses([[refused, 'w']], WIDTH.label)
+    expect(narrow?.[0]).toBe('too long: a… · 1 queued')
+    // With room for some of the reason, `hub refused: ` stays.
+    expect(fitStatuses([[refused, 'w']], 40)[0]?.[0]).toBe('hub refused: too long: a not… · 1 queued')
+    expect(fitStatuses([[refused, 'w']], 80)[0]?.[0]).toBe(refused)
+    // Without a count, the same.
+    expect(fitStatuses([['hub refused: too long: a note holds at most 64 KB', 'w']], 16)[0]?.[0]).toBe('too long: a not…')
   })
 
   test("a long status keeps its queued count: the problem's text is cut instead", () => {
