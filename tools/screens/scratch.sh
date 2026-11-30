@@ -18,7 +18,8 @@ mkdir -p "${SCREENS_DIR:-/tmp/ostrakon-screens}"
 R=$(mktemp -d "${SCREENS_DIR:-/tmp/ostrakon-screens}/scratch.XXXXXX")
 mkdir -p "$R/page" "$R/home" "$R/shots" "$R/bin"
 SOCK=ostrakon-scratch-$$
-T() { tmux -L "$SOCK" "$@"; }
+# No tmux.conf: a set-clipboard there could pass the page's OSC 52 on to the real clipboard.
+T() { tmux -L "$SOCK" -f /dev/null "$@"; }
 # The page's clipboard tool, first on its PATH: writes what it's given to $R/clip ($R/primary for
 # -p), and leaves a child behind holding stdout, as wl-copy does. Never the real clipboard.
 printf '%s\n' '#!/bin/sh' \
