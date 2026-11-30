@@ -1177,6 +1177,11 @@ dialog.editor::backdrop {
 .editor textarea:focus {
   outline: none;
 }
+.editor-error {
+  flex: none;
+  margin: 0 0.25rem;
+  font-size: 0.9375rem;
+}
 
 /* ---- drawers: a modal panel from the bottom (the project picker) ---- */
 dialog.drawer {
