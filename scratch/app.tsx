@@ -1,7 +1,7 @@
 // The scratch page (SPEC §14): a textarea that fills the window and one status line under it.
 // The page reaches the keeper (keeper.ts) through `onReady` and `onChange`; ctrl+q asks `onQuit` to
-// save and quit; ctrl+g shows the keys in the page's place. Undo (history.ts) and copy
-// (clipboard.ts) are the page's own: OpenTUI's textarea can't group undo steps, and the terminal
+// save and quit; ctrl+g shows the keys in the page's place; ctrl+s sends the selection or the line
+// (send.ts). Undo (history.ts) and copy (clipboard.ts) are the page's own: OpenTUI's textarea can't group undo steps, and the terminal
 // never sees a selection while the page has the mouse.
 
 import {
@@ -22,6 +22,7 @@ import type { Copy } from './clipboard.ts'
 import { createHistory, type Restore } from './history.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
 import { KEY_BINDINGS, KEY_HELP, LEGACY_ALT, NATIVE_UNDO } from './keys.ts'
+import { NOTHING, type SendResult, textToSend } from './send.ts'
 
 export const STATUS = {
   hint: `${GLYPH.capture} scratch · ctrl+g keys · ctrl+q quit`,
@@ -45,6 +46,13 @@ export const STATUS = {
   copyFailed: (why: string) => `${GLYPH.problem} Couldn't copy: ${why}`,
   // A cut takes the text out at once; if the copy then fails, it's one ctrl+z away.
   cutFailed: (why: string) => `${GLYPH.problem} Not copied. ctrl+z puts the text back · ${why}`,
+  // Where ctrl+s sends, after the hint: the starting folder's project, when the notes know it.
+  sendTo: (project: string | undefined) => (project === undefined ? ' · ctrl+s send' : ` · ctrl+s send to ${project}`),
+  sending: 'sending…',
+  nothingToSend: 'Nothing to send.',
+  // `Saved.` or `Saved to cc.`, and what the hub said when it didn't take the note.
+  sent: (saved: string, hub?: string) => (hub ? `${saved} ${hub}` : saved),
+  notSent: (why: string) => `${GLYPH.problem} Not sent: ${why}`,
 } as const
 
 function characters(n: number) {
@@ -137,6 +145,10 @@ export type ScratchProps = {
   firstRun?: boolean
   // Puts text on the clipboard (clipboard.ts); undefined when it did, else why not.
   copy: Copy
+  // Sends text to ostrakon as a note (send.ts); the status line shows the result.
+  send?: (text: string) => Promise<SendResult>
+  // The project a send without @name goes to, as its label; undefined for none.
+  sendTo?: string
   // The undo history's clock, for tests.
   now?: () => number
   // The page, once the textarea is there, and where the keeper's news goes.
@@ -148,7 +160,7 @@ export type ScratchProps = {
   onQuit: (force: boolean) => string | undefined
 }
 
-export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onReady, onChange, onQuit }: ScratchProps) {
+export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendTo, now, onReady, onChange, onQuit }: ScratchProps) {
   const area = useRef<TextareaRenderable>(null)
   const [history] = useState(() => createHistory(initial, cursor, now))
   // Hands the text and cursor as they are now to the history. The textarea reports changes late,
@@ -161,8 +173,9 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onRead
   }
   // OpenTUI keeps a history of its own for every edit, which nothing here reads: drop it.
   const forgetNative = () => area.current?.editBuffer.clearHistory()
-  // Only the latest copy's result reaches the status line.
+  // Only the latest copy's, and the latest send's, result reaches the status line.
   const copies = useRef(0)
+  const sends = useRef(0)
   const [help, setHelp] = useState(false)
   // Read by the key handler: two keys in one read both arrive before React draws the first's change.
   const helpShown = useRef(false)
@@ -170,8 +183,13 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onRead
     helpShown.current = on
     setHelp(on)
   }
-  const resting: Status = readOnly ? { text: readOnly, tone: 'note' } : { text: firstRun ? STATUS.hintFirst : STATUS.hint, tone: 'hint' }
-  const [status, setStatus] = useState<Status>(resting)
+  // The hint, worked out at each draw: sendTo arrives after the page is up (run.tsx asks git).
+  const resting: Status = readOnly
+    ? { text: readOnly, tone: 'note' }
+    : { text: (firstRun ? STATUS.hintFirst : STATUS.hint) + (send ? STATUS.sendTo(sendTo) : ''), tone: 'hint' }
+  // News on the status line; none shows the hint.
+  const [news, setStatus] = useState<Status | undefined>(undefined)
+  const status = news ?? resting
   // A ctrl+q that couldn't save arms the next one to quit without saving; any other key disarms it.
   const quitArmed = useRef(false)
   const passing = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -179,7 +197,7 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onRead
   const say = (next: Status, passes: boolean) => {
     clearTimeout(passing.current)
     setStatus(next)
-    if (passes) passing.current = setTimeout(() => setStatus(resting), MS.saved)
+    if (passes) passing.current = setTimeout(() => setStatus(undefined), MS.saved)
   }
 
   // Puts back what an undo or redo gave. setText reports the change, which reaches the keeper.
@@ -213,6 +231,25 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onRead
       // ctrl+z puts the cut back only while nothing has come after it.
       else say({ text: cutting && history.version === cutAt ? STATUS.cutFailed(why) : STATUS.copyFailed(why), tone: 'problem' }, false)
     })
+  }
+
+  // ctrl+s: the selection, else the cursor's line, as a note. The page isn't changed. Sends run
+  // async, so the page never waits on the disk or the hub.
+  const sendText = () => {
+    const a = area.current
+    if (!a || !send) return
+    const text = textToSend(a.plainText, cursorIndex(a), a.hasSelection() ? a.getSelectedText() : '')
+    const nth = ++sends.current
+    const answer = (result: SendResult) => {
+      if (nth !== sends.current) return
+      quitArmed.current = false
+      if (result.kind === 'saved') say({ text: STATUS.sent(result.saved, result.hub), tone: 'note' }, result.hub === undefined)
+      else if (result.why === NOTHING) say({ text: STATUS.nothingToSend, tone: 'note' }, true)
+      else say({ text: STATUS.notSent(result.why), tone: 'problem' }, false)
+    }
+    if (text.trim() === '') return answer({ kind: 'refused', why: NOTHING })
+    say({ text: STATUS.sending, tone: 'note' }, false)
+    send(text).then(answer, (e: unknown) => answer({ kind: 'refused', why: e instanceof Error ? e.message : String(e) }))
   }
 
   // Where the cursor was left, once the text is in.
@@ -263,6 +300,12 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onRead
     if (helpShown.current || (key.ctrl && key.name === 'g')) {
       key.stopPropagation()
       return showHelp(!helpShown.current)
+    }
+    if (key.ctrl && !key.meta && !key.shift && key.name === 's') {
+      key.stopPropagation()
+      // A held ctrl+s repeats: one press, one note.
+      if (!key.repeated) sendText()
+      return
     }
     // OpenTUI's own undo keys do nothing: the page's history is the only one.
     if (NATIVE_UNDO.some(b => isKey(b, key))) return key.stopPropagation()

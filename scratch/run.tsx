@@ -5,6 +5,7 @@
 // save, give the lock back, restore the terminal, exit 0 (SPEC §14.4). SIGKILL can't be caught.
 
 import { existsSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 
 import { type CliRenderer, createCliRenderer } from '@opentui/core'
@@ -16,6 +17,7 @@ import { killHelpers } from './helper.ts'
 import { createKeeper, type Editor, type KeeperEvent, type Opened, openPage } from './keeper.ts'
 import { takeLock } from './lock.ts'
 import { forEditor, readCursor, STATE, scratchDir } from './page.ts'
+import { folderProjectKey, gitIn, knownFolderProject, send } from './send.ts'
 
 // The signals that save and quit: OpenTUI's list. Its own handler only tears the screen down,
 // before any of ours could read the page, and doesn't exit, so the poll would keep a window with
@@ -120,20 +122,37 @@ export const run = async (env: Record<string, string | undefined>, home: string)
     return undefined
   }
 
-  root.render(
-    <Scratch
-      initial={text}
-      cursor={readCursor(dir, text)}
-      readOnly={readOnly}
-      firstRun={firstRun}
-      copy={createCopy({ env, platform: process.platform, osc: t => renderer?.copyToClipboardOSC52(t) ?? false })}
-      onReady={(page, news) => {
-        editor = page
-        show = news
-        keeper.watch()
-      }}
-      onChange={keeper.changed}
-      onQuit={quit}
-    />,
-  )
+  // What ctrl+s needs (send.ts): jot()'s deps, as `ostrakon jot` builds them, and the starting
+  // folder's project, worked out after the page is up so git never delays it.
+  const cwd = process.cwd()
+  const copy = createCopy({ env, platform: process.platform, osc: t => renderer?.copyToClipboardOSC52(t) ?? false })
+  // Read once: a redraw with another cursor would move it.
+  const cursor = readCursor(dir, text)
+  const deps = () => ({ home, env, host: hostname(), now: Date.now(), fetch })
+  let folderKey: Promise<string | undefined> = Promise.resolve(undefined)
+  const draw = (sendTo?: string) =>
+    root.render(
+      <Scratch
+        initial={text}
+        cursor={cursor}
+        readOnly={readOnly}
+        firstRun={firstRun}
+        copy={copy}
+        send={async page => send(page, deps(), await folderKey)}
+        sendTo={sendTo}
+        onReady={(page, news) => {
+          editor = page
+          show = news
+          keeper.watch()
+        }}
+        onChange={keeper.changed}
+        onQuit={quit}
+      />,
+    )
+  draw()
+  folderKey = folderProjectKey(cwd, gitIn(cwd, env)).catch(() => undefined)
+  void folderKey.then(key => {
+    const project = knownFolderProject(deps(), key)
+    if (project) draw(project.label)
+  })
 }

@@ -1,6 +1,5 @@
-// Runs an outside program for the scratch page (SPEC §14.7): the clipboard tools now, sending
-// later. Never blocks the page: it's spawned async with stdout and stderr ignored, and killed after
-// HELPER_MS. `wl-copy` leaves a child serving the clipboard that holds any pipe it inherited, so
+// Runs an outside program for the scratch page (SPEC §14.7): the clipboard tools. Never blocks the
+// page: it's spawned async with stdout and stderr ignored, and killed after HELPER_MS. `wl-copy` leaves a child serving the clipboard that holds any pipe it inherited, so
 // waiting on its pipes (or spawnSync) froze the page until the clipboard changed.
 
 export const HELPER_MS = 2000

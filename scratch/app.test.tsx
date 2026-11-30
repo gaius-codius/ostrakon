@@ -1,5 +1,5 @@
 // The scratch page in OpenTUI's test renderer: typing, Enter, the moves, selection, the key help
-// ctrl+q, undo, and copy and cut (SPEC §14.7, §14.8).
+// ctrl+q, undo, copy and cut, and send (SPEC §14.6, §14.7, §14.8).
 import { afterEach, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import { keepLine, Scratch, STATUS } from './app.tsx'
 import { type Copy, createCopy } from './clipboard.ts'
 import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { PAUSE_MS } from './history.ts'
+import type { SendResult } from './send.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
 
 type Setup = Awaited<ReturnType<typeof testRender>>
@@ -28,11 +29,16 @@ type Open = {
   firstRun?: boolean
   // Puts text on the clipboard; by default it notes what it was given and says it worked.
   copy?: Copy
+  send?: (text: string) => Promise<SendResult>
+  sendTo?: string
   now?: () => number
   // What ctrl+q does with the page; returns why it couldn't save, or undefined.
   onQuit?: (page: Editor, force: boolean) => string | undefined
 }
-const open = async (initial = '', { cursor = 0, width = 40, kitty = false, readOnly, firstRun, copy, now, onQuit = () => undefined }: Open = {}) => {
+const open = async (
+  initial = '',
+  { cursor = 0, width = 40, kitty = false, readOnly, firstRun, copy, send, sendTo, now, onQuit = () => undefined }: Open = {},
+) => {
   const ready: { page?: Editor; show?: (event: KeeperEvent) => void; changes: number; copied: string[] } = { changes: 0, copied: [] }
   setup = await testRender(
     <Scratch
@@ -40,6 +46,8 @@ const open = async (initial = '', { cursor = 0, width = 40, kitty = false, readO
       cursor={cursor}
       readOnly={readOnly}
       firstRun={firstRun}
+      send={send}
+      sendTo={sendTo}
       now={now}
       copy={
         copy ??
@@ -732,4 +740,93 @@ test('a cut whose copy fails after more typing says the copy failed, not that on
   release('wl-copy exited 1')
   await settle(t)
   expect(statusLine(t)).toStartWith(STATUS.copyFailed('wl-copy exited 1'))
+})
+
+// ctrl+s with a stand-in for send.ts: notes what it was given and answers `result`, or never
+// answers when `result` is 'hang'.
+const sender = (result: SendResult | 'hang' = { kind: 'saved', saved: 'Saved.' }) => {
+  const sent: string[] = []
+  const send = (text: string) => {
+    sent.push(text)
+    return result === 'hang' ? new Promise<SendResult>(() => {}) : Promise.resolve(result)
+  }
+  return { sent, send }
+}
+
+test('ctrl+s sends the line the cursor is on, leaves the page as it was, and says where it went', async () => {
+  const { sent, send } = sender({ kind: 'saved', saved: 'Saved to cc.' })
+  const { t, keys, area } = await open('first\nsecond line\nthird', { cursor: 9, width: 60, send })
+  keys.pressKey('s', { ctrl: true })
+  await settle(t)
+  expect(sent).toEqual(['second line'])
+  expect(area().plainText).toBe('first\nsecond line\nthird')
+  expect(statusLine(t)).toStartWith('Saved to cc.')
+})
+
+test('ctrl+s sends a selection spanning lines as one text, newlines kept', async () => {
+  const { sent, send } = sender()
+  const { t, keys } = await open('one\ntwo\nthree', { width: 60, send })
+  keys.pressArrow('down', { shift: true })
+  keys.pressArrow('right', { shift: true })
+  keys.pressArrow('right', { shift: true })
+  keys.pressArrow('right', { shift: true })
+  keys.pressKey('s', { ctrl: true })
+  await settle(t)
+  expect(sent).toEqual(['one\ntwo'])
+})
+
+test('ctrl+s on an empty line says nothing to send, and sends nothing', async () => {
+  const { sent, send } = sender()
+  const { t, keys } = await open('one\n   \nthree', { cursor: 5, width: 60, send })
+  keys.pressKey('s', { ctrl: true })
+  await settle(t)
+  expect(sent).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.nothingToSend)
+})
+
+test('a refused send says why in the error tone, and stays', async () => {
+  const why = 'No single project named "nope". Known: cc.'
+  const { send } = sender({ kind: 'refused', why })
+  const { t, keys } = await open('@nope call the plumber', { width: 80, send })
+  keys.pressKey('s', { ctrl: true })
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.notSent(why))
+})
+
+test("the hub's message follows the save on the status line", async () => {
+  const hub = 'Only on this machine for now: the hub is unreachable. Claude Code sends it once a session runs here.'
+  const { send } = sender({ kind: 'saved', saved: 'Saved.', hub })
+  const { t, keys } = await open('call the plumber', { width: 120, send })
+  keys.pressKey('s', { ctrl: true })
+  await settle(t)
+  expect(statusLine(t)).toStartWith(`Saved. ${hub}`)
+})
+
+test('a send that never answers says sending… and the page keeps taking keys', async () => {
+  const { sent, send } = sender('hang')
+  const { t, keys, area } = await open('call the plumber', { width: 60, cursor: 16, send })
+  keys.pressKey('s', { ctrl: true })
+  await keys.typeText(' today')
+  await settle(t)
+  expect(sent).toEqual(['call the plumber'])
+  expect(statusLine(t)).toStartWith(STATUS.sending)
+  expect(area().plainText).toBe('call the plumber today')
+})
+
+test('a held ctrl+s sends once', async () => {
+  const { sent, send } = sender()
+  const { t } = await open('call the plumber', { width: 60, send, kitty: true })
+  // ctrl+s pressed, then two repeats (kitty's event type 2).
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[115;5u\x1b[115;5:2u\x1b[115;5:2u'))
+  await settle(t)
+  expect(sent).toEqual(['call the plumber'])
+})
+
+test('the hint names the project a send goes to', async () => {
+  const { send } = sender()
+  const { t } = await open('', { width: 80, send, sendTo: 'cc' })
+  expect(statusLine(t)).toStartWith(STATUS.hint + STATUS.sendTo('cc'))
+  await setup?.dispose()
+  const unfiled = await open('', { width: 80, send })
+  expect(statusLine(unfiled.t)).toStartWith(STATUS.hint + STATUS.sendTo(undefined))
 })
