@@ -25,6 +25,7 @@ Notes are kept per project, and the pane shows all of them. Syncing between mach
 - **Harvest** (opt-in): after each turn, an extra review looks for side issues that came up and offers them as notes, which you keep or dismiss. It doesn't change what Claude is doing.
 - **Sync**: two-way sync enabled by multiple methods. Through a small hub, a plain folder, Obsidian or a combination of methods ([Sync](#sync)).
 - **Desktop**: save a note from a key on your desktop, or from a script, without opening Claude Code: `ostrakon jot` ([Notes from the desktop](#notes-from-the-desktop)).
+- **Scratchpad**: a plain-text page in the terminal to think on, where any line can become a note: `ostrakon scratch` ([Terminal scratchpad](#terminal-scratchpad)).
 - **Phone**: capture and triage from your phone with the hub's web app, installed to the Home Screen, or send a note from the share sheet or Siri with an iOS Shortcut. The app can also file a note as a GitHub issue: the hub drafts it and files it once you choose **File** ([Filing notes as issues](docs/phone.md#filing-notes-as-issues)).
 
 Notes are plain Markdown files with some YAML. One per note, in `~/.local/share/ostrakon/` by default, so they are yours to read, grep and back up.
@@ -47,7 +48,7 @@ Sync is optional and works both ways. Add, edit, move or archive a note on one m
 
 There are two ways to install it:
 
-- **The install script** gets you the mod and the `ostrakon` command: `jot`, `update`, `doctor`, `pair`, and the hub for syncing and the phone app. Updates come through `ostrakon update`.
+- **The install script** gets you the mod and the `ostrakon` command: `jot`, `scratch`, `update`, `doctor`, `pair`, and the hub for syncing and the phone app. Updates come through `ostrakon update`.
 - **Claude Code's plugin marketplace** gets you the mod only. There's no `ostrakon` command, so you can't run the hub or pair a phone from it; folder sync, and a hub set up on another machine, still work. Updates come through Claude Code.
 
 Use one or the other. The install script offers to add the [keybindings](#keybindings); with the marketplace, add them yourself.
@@ -56,7 +57,7 @@ Use one or the other. The install script offers to add the [keybindings](#keybin
 
 - **Claude Code** with mods support (see the [mods docs](https://code.claude.com/docs/en/plugins/mods/overview)). Needs 2.1.301 or later, tested with 2.1.325; mods are still changing, so a much older or newer version may not work.
 - **git**, and **python3** for the install script (without it, the script tells you the one line to add yourself).
-- **For the hub:** [Bun](https://bun.sh) (tested with 1.4.4) to run the hub and to use `ostrakon pair` and `ostrakon jot`, and `qrencode` for the pairing QR code. `install.sh --hub` sets the hub up as a systemd service, so that part is Linux-only for now; elsewhere, run `ostrakon hub` however you like to keep things running.
+- **For the hub:** [Bun](https://bun.sh) (tested with 1.4.4) to run the hub and to use `ostrakon pair` and `ostrakon jot` (`ostrakon scratch` needs 1.4.0 or newer), and `qrencode` for the pairing QR code. `install.sh --hub` sets the hub up as a systemd service, so that part is Linux-only for now; elsewhere, run `ostrakon hub` however you like to keep things running.
 
 Tested on Linux. macOS should work for the mod but hasn't been tried yet; reports are welcome.
 
@@ -134,7 +135,7 @@ Once a day, the mod asks the git remote of the checkout it runs from whether a n
 ostrakon doctor
 ```
 
-It checks that the mod loads, that its [keybindings](#keybindings) are set, which Claude Code version last ran it and whether anything went wrong there, your notes folder, the hub and its token, and the tools ostrakon needs, and says what to fix. It changes nothing and never prints your token, so its output is safe to paste into a bug report.
+It checks that the mod loads, that its [keybindings](#keybindings) are set, which Claude Code version last ran it and whether anything went wrong there, your notes folder, the hub and its token, the tools ostrakon needs, and whether `ostrakon scratch` can run here, and says what to fix. It changes nothing and never prints your token, so its output is safe to paste into a bug report.
 
 ### Keybindings
 
@@ -258,6 +259,65 @@ On GNOME or KDE, add it as a custom shortcut in the keyboard settings.
 ### From other apps
 
 A Slack bot, a script or another machine can post to the hub's `/api/jot` with a `source`. The note is yours, and the source is kept as where it came from. See [`docs/phone.md`](docs/phone.md#ios-shortcut-jot-to-ostrakon).
+
+## Terminal scratchpad
+
+```sh
+ostrakon scratch
+```
+
+A plain-text page in the terminal to think on. Write freely, then press `ctrl+s` to save the line you're on, or the selection, as a note. Only what you send becomes a note.
+
+- **Needs** Bun 1.4.0 or newer, on Linux or macOS. The first run installs its packages. `ostrakon doctor` says whether it can run here.
+- **Saves as you type**, within a second, and on `ctrl+q` or when the window closes. It opens again with the cursor where you left it.
+
+### Keys
+
+| Key | What it does |
+|---|---|
+| `ctrl+s` | Save the selection, or the current line, as a note |
+| `ctrl+c` / `ctrl+x` | Copy / cut the selection |
+| `ctrl+z` / `ctrl+y` | Undo / redo |
+| `ctrl+q` | Save and quit |
+| `ctrl+g` | Show all the keys |
+
+- **Sending:** start the text with `@name` to file it under that project: `@cc fix the flaky test`. Otherwise it goes under the project of the folder you started `ostrakon scratch` in, if your notes know that project, else it's unfiled. The status line shows where: `ctrl+s send to cc`.
+- **Limit:** a note holds at most 64 KB. Longer text is refused, and nothing is saved.
+- **The page stays as it is** after a send: nothing is marked or removed.
+- **Copying** goes to the clipboard with `wl-copy` (Wayland), `pbcopy` (macOS) or `xclip` (X11), and through the terminal (OSC 52), so it works over ssh in most terminals.
+- **Selecting:** drag with the mouse, or hold Shift with any move. Shift+drag selects for the terminal instead, in most terminals.
+- **Pasting** uses your terminal's paste key.
+- **Undo** goes back a word at a time. A pause of a second, a paste or a cut is a step of its own.
+
+### Where the page lives
+
+`~/.local/share/ostrakon/scratch/scratch.md`, or `$XDG_DATA_HOME/ostrakon/scratch/` if that's set. Set `OSTRAKON_SCRATCH_DIR` to keep it somewhere else.
+
+- **Plain text.** You can open it in another editor too. The scratchpad reloads it when it changes. If both changed, it keeps its own text and saves the other version beside it as `scratch.<time>.md`.
+- **One window at a time.** A second window opens the page read-only.
+- **Not synced.** The hub and the folder sync never see the page. You can sync its folder yourself (Syncthing, Dropbox). Then an edit made on two machines at once becomes that tool's conflict copy.
+
+### A quick-launch key
+
+On Hyprland, a special workspace shows and hides the page over whatever you're doing (Hyprland calls this a "scratchpad"). `super+ctrl+j` shows it, and opens the page there if it isn't running. In your Hyprland config, with your terminal in place of `kitty`:
+
+```
+workspace = special:ostrakon, on-created-empty:kitty -e ~/.local/bin/ostrakon scratch
+bindd = SUPER CTRL, J, Ostrakon scratchpad, togglespecialworkspace, ostrakon
+```
+
+On Omarchy, in `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + CTRL + J", "Ostrakon scratchpad", hl.dsp.workspace.toggle_special("ostrakon"))
+hl.on("workspace.created", function(ws)
+  if ws and ws.name == "special:ostrakon" and ws.is_empty then
+    hl.exec_cmd("xdg-terminal-exec ~/.local/bin/ostrakon scratch", { workspace = "special:ostrakon silent" })
+  end
+end)
+```
+
+Elsewhere, bind a key to open your terminal running `~/.local/bin/ostrakon scratch`, such as `kitty -e ~/.local/bin/ostrakon scratch`.
 
 ## Known limitations
 
