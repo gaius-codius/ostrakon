@@ -59,7 +59,8 @@ export type PaneView = {
   showLegend: boolean
   // The rows the engine gives the pane's body.
   bodyRows: number
-  // `hub offline · 3 queued` while a configured hub can't be reached (SPEC §9.4); empty otherwise.
+  // `hub offline · 3 queued` while a configured hub can't be reached, or `hub refused: <reason> ·
+  // 1 queued` while it refuses a note (SPEC §9.4); empty otherwise.
   syncStatus: string
   // `0.10.0 out · ostrakon update` or `restart to use 0.10.0` (src/update.ts); empty otherwise.
   updateNotice: string

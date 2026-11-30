@@ -579,6 +579,32 @@ describe('sync', () => {
     expect(last(office)?.problem).toBe('')
   })
 
+  test("a refusal answered after a pull brought the hub's copy doesn't hold the note back", async () => {
+    const hub = new FakeHub()
+    const office = machine('office')
+    await office.store.loadAll(office.io)
+    const sync = createSync(hub.adapter())
+    const made = await office.store.create(office.io, { text: 'short', by: 'you', project: CC })
+    await sync.pull(office.sync)
+    hub.maxText = 10
+    office.dir.tick()
+    await office.store.change(office.io, made.id, note => ({ ...note, text: 'grown far too long here' }))
+    let release = () => {}
+    hub.hold = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const pushing = sync.push(office.sync)
+    await settle()
+    // Meanwhile an older edit from elsewhere reaches the hub, and this machine pulls it.
+    const stored = hub.notes.get(made.id)?.note as Note
+    hub.notes.set(made.id, { note: { ...stored, context: { branch: 'elsewhere' } }, seq: ++hub.seq })
+    await sync.pull(office.sync)
+    hub.hold = undefined
+    release()
+    await pushing
+    expect(hub.sent).toEqual([made.id, made.id, made.id])
+  })
+
   test('a hub that restarts is asked again for what its last run refused', async () => {
     const hub = new FakeHub()
     hub.maxText = 10

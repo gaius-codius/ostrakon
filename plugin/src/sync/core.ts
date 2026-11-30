@@ -231,6 +231,7 @@ export const createSync = (adapter: SyncAdapter) => {
             for (let i = 0; i < sending.length; i += PUSH_BATCH) {
               const asked = epoch
               const batch = sending.slice(i, i + PUSH_BATCH)
+              const held = new Map(batch.map(note => [note.id, known.get(note.id)]))
               const answer = await adapter.push(batch)
               // Answered by another run than the one pulled from: what it holds says nothing about
               // the current run. Start over with a full pull, which pushes again after.
@@ -239,10 +240,11 @@ export const createSync = (adapter: SyncAdapter) => {
                 break
               }
               // Before taking the rest in: a restart meanwhile clears them, and a failing write
-              // here doesn't lose them.
+              // here doesn't lose them. A pull that brought the hub's copy while this was out
+              // already said to try again, so its refusal is dropped.
               for (const { id, reason } of answer.rejected ?? []) {
                 const note = batch.find(sent => sent.id === id)
-                if (note) refused.set(id, { fingerprint: fingerprint(note), reason })
+                if (note && known.get(id) === held.get(id)) refused.set(id, { fingerprint: fingerprint(note), reason })
               }
               await take(io, answer.notes)
             }

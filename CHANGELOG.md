@@ -17,7 +17,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 - `ostrakon jot` refuses a note over 64 KB.
 - The hub refuses a note over 64 KB, from sync, `/api/jot` and the phone. A note it already holds over the cap still syncs, but can't grow.
 - In the phone app, Save on a note over 64 KB keeps the text and says it's too long.
-- In the pane, a note the hub refuses (over 64 KB) stays queued and the footer says why. It isn't sent again until you change it.
+- In the pane, a note the hub refuses (over 64 KB) stays queued and the footer says why. It isn't sent again until you change it, or the hub's copy of it changes.
 - `ostrakon jot` reads a lone `-` as "read stdin". To save a `-` in the text, put `--` before the text.
 - In the pane, ↓ on the last note goes back to the top of the list, and `k` on the top row goes to the bottom.
 - In the phone app, the project search takes focus when the project picker or Move to opens, so you can type straight away.
