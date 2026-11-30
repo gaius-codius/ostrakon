@@ -235,8 +235,13 @@ const sendToHub = async (deps: JotDeps, url: string, token: string, note: Note) 
   }
 }
 
+// A project already picked by its exact key, with its label, for a caller that has one (the
+// scratchpad's starting folder): no name matching, which could pick another project whose label or
+// key matches it case-insensitively. A --project in the args goes over it.
+export type Filed = { project: NoteProject; label: string }
+
 // Saves one note; resolves what to print and the exit code.
-export const jot = async (args: string[], deps: JotDeps): Promise<{ out: string[]; err: string[]; code: number }> => {
+export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise<{ out: string[]; err: string[]; code: number }> => {
   const parsed = parseArgs(args)
   if ('error' in parsed) return { out: [], err: [`ostrakon jot: ${parsed.error}`, USAGE], code: 2 }
   const selection = 'selection' in parsed
@@ -252,8 +257,8 @@ export const jot = async (args: string[], deps: JotDeps): Promise<{ out: string[
   }
   const dir = notesDirOf(deps.home, deps.env, settings)
 
-  let project: NoteProject | null = null
-  let label = ''
+  let project: NoteProject | null = filed?.project ?? null
+  let label = filed?.label ?? ''
   if (parsed.project !== undefined) {
     const projects = knownProjects(dir)
     const ctx = { now: deps.now, current: { key: '', name: '', path: '' }, labels: labelsOf(projects) }

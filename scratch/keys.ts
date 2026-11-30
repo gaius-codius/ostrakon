@@ -53,6 +53,7 @@ export const KEY_HELP: [string, string][] = [
   ['ctrl+g', 'these keys'],
   ['ctrl+z / ctrl+y', 'undo / redo'],
   ['ctrl+c / ctrl+x', 'copy / cut'],
+  ['ctrl+s', 'send as a note'],
   ['ctrl+a / ctrl+e', 'start / end of line'],
   ['alt+a / alt+e', 'start / end of row'],
   ['ctrl+← / ctrl+→', 'word back / forward'],

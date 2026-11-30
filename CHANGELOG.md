@@ -12,6 +12,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 - `ostrakon jot --selection` saves the text highlighted on the desktop and shows it in a notification. Bind it to a key (README, Save the highlighted text).
 - `ostrakon scratch` opens a plain-text page in the terminal to think on. It saves as you type, and on `ctrl+q` or when the window closes, and opens again where you left the cursor; `ctrl+g` shows the keys. A second window opens the page read-only. An edit from another editor reloads, or, if the page has unsaved changes too, is kept as `scratch.<time>.md` beside it. Linux and macOS; `ostrakon doctor` says whether it can run.
 - In `ostrakon scratch`, `ctrl+z` and `ctrl+y` undo and redo a word at a time; a pause of a second, a paste or a cut is a step of its own. `ctrl+c` and `ctrl+x` copy and cut the selection to the clipboard (with `wl-copy`, `pbcopy` or `xclip`, and through the terminal), and the status line says how many characters. A mouse drag takes the character under the pointer, as the terminal's own selection does; Shift+drag still hands the mouse to the terminal.
+- In `ostrakon scratch`, `ctrl+s` sends the selection, or the line the cursor is on, as a note. A leading `@name` files it under that project; otherwise it goes under the project of the folder you started in, if your notes have that project. The page isn't changed, and the status line says where it went.
 
 ### Changed
 
@@ -26,6 +27,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Fixed
 
+- `ostrakon jot` and `ostrakon scratch` no longer read a `.env` file in the folder you run them from, so its `OSTRAKON_HUB_URL` can't send your notes to another hub.
 - In the pane, Enter pressed straight after ↓ or `j` acts on the row the move went to, even when the list scrolls.
 - In the pane, the selected row and the keyboard focus no longer end up a row apart after `g` or another move scrolls a long list, so Enter acts on the row that's highlighted.
 - In the phone app, the project picker and Move to fit above the keyboard, so their projects aren't hidden under it.

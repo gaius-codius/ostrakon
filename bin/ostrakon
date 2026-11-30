@@ -26,7 +26,7 @@ usage: ostrakon <command>
   jot [--project|-p <name>] -
                save what comes in on stdin: cmd | ostrakon jot -
   scratch      open the scratch page: a plain-text page in the terminal (ctrl+g keys,
-               ctrl+q quit; it saves as you type). Needs Linux or macOS
+               ctrl+s send as a note, ctrl+q quit; it saves as you type). Needs Linux or macOS
   hub          run the hub in the foreground
   update       update this checkout (newest release, or pull its branch) and restart the
                hub if it's installed; --release / --main to switch (update.sh)
@@ -99,8 +99,10 @@ case ${1:-help} in
         --selection) exec "$ROOT/bin/jot-selection" "$@" ;;
       esac
     done
-    need_bun; exec bun "$ROOT/server/jot.ts" jot "$@" ;;
-  scratch) shift; need_bun; scratch_packages; exec bun "$ROOT/scratch/main.ts" "$@" ;;
+    # --no-env-file: Bun would read a .env in the folder you're in, and its OSTRAKON_HUB_URL would
+    # send the note to that hub.
+    need_bun; exec bun --no-env-file "$ROOT/server/jot.ts" jot "$@" ;;
+  scratch) shift; need_bun; scratch_packages; exec bun --no-env-file "$ROOT/scratch/main.ts" "$@" ;;
   # The hub files issues only with the tokens in $ENV_FILE, never ones your shell exports for
   # your own use (SPEC §9.2 Filing).
   hub) shift; need_bun; unset GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; load_env filing; exec bun "$ROOT/server/hub.ts" "$@" ;;

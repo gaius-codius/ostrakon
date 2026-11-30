@@ -181,13 +181,16 @@ echo "  ok: one word per ctrl+z, the copy reached wl-copy and wl-copy -p, and on
 for sig in TERM HUP INT QUIT; do
   echo "SIG$sig saves and restores the terminal"
   printf '' > "$R/page/scratch.md"
-  T send-keys -t s "$ROOT/bin/ostrakon scratch" Enter
+  # Autosave held off (run.tsx, AUTOSAVE_OFF), so only the signal's save can write the page: a
+  # loaded machine can't make autosave win the race.
+  T send-keys -t s "OSTRAKON_SCRATCH_AUTOSAVE_OFF=1 $ROOT/bin/ostrakon scratch" Enter
   wait_for 'ctrl+q quit' >/dev/null
   T send-keys -t s -l "before SIG$sig"
   wait_for "before SIG$sig" >/dev/null
-  # At once, well inside the 500 ms autosave, and checked: only the signal's save can write it.
+  # Longer than autosave's second at most, and checked: a page on disk now came from autosave.
+  sleep 1.2
   pid=$(scratch_pid)
-  [ -z "$(page)" ] || fail "autosave wrote the page before SIG$sig was sent, so this run proves nothing; run it again"
+  [ -z "$(page)" ] || fail "autosave wrote the page before SIG$sig with autosave held off: $(page)"
   kill -s "$sig" "$pid"
   wait_for 'sh>' >/dev/null
   sleep 0.2
@@ -210,6 +213,68 @@ for _ in $(seq 1 100); do [ "$(page)" = 'window closed' ] && [ ! -d "$R/page/scr
 [ "$(page)" = 'window closed' ] || fail "closing the window didn't save: $(page)"
 [ -d "$R/page/scratch.lock" ] && fail "closing the window left scratch.lock behind"
 echo "  ok"
+
+echo "ctrl+s sends the line or the selection as a note, filed under the starting folder's project"
+# A repository whose origin is github.com/me/cc, and a note the notes folder (in the scratch HOME)
+# already has under that project, so the notes know it.
+NOTES=$R/home/.local/share/ostrakon/notes
+mkdir -p "$R/repo" "$NOTES"
+# A GIT_DIR or GIT_WORK_TREE from the caller would point these at another repository.
+env -u GIT_DIR -u GIT_WORK_TREE git -C "$R/repo" init -q
+env -u GIT_DIR -u GIT_WORK_TREE git -C "$R/repo" remote add origin https://github.com/me/cc.git
+(cd "$ROOT/server" && bun -e '
+  import { serializeNote } from "../plugin/src/frontmatter"
+  const stamp = "2026-11-01T00:00:00.000Z"
+  await Bun.write(process.argv[1] + "/01JA7K2M3Q9X4ZB6C8D0EFGHJK.md", serializeNote({ id: "01JA7K2M3Q9X4ZB6C8D0EFGHJK", status: "open", by: "you",
+    created: stamp, updated: stamp, origin: "laptop", project: { key: "github.com/me/cc", name: "cc", path: "/w/cc" }, context: {},
+    sentAt: null, deleted: false, text: "seeded", extra: [] }))' "$NOTES")
+# The notes saved by sends: every note but the seeded one, newest last.
+sent() { grep -L -x seeded "$NOTES"/*.md | sort | tail -n 1; }
+# A note's text: what follows its front matter.
+body() { awk 'n >= 2 { print } /^---$/ { n++ }' "$1"; }
+# A hub that takes the connection and never answers, so a send waits out jot()'s 3 s bound.
+HUB_PORT=$(bun -e 'const s = Bun.serve({ port: 0, fetch: () => new Response() }); console.log(s.port); s.stop()')
+bun -e "Bun.listen({ hostname: '127.0.0.1', port: $HUB_PORT, socket: { data() {} } })" &
+HUB_PID=$!
+trap 'T kill-server 2>/dev/null || true; stop_children; kill $HUB_PID 2>/dev/null || true' EXIT
+printf 'call the plumber\nfirst of two\nsecond of two\n@nope not filed' > "$R/page/scratch.md"
+# The cursor at the end of the first line.
+printf '{"cursor":16}\n' > "$R/page/.scratch.state.json"
+T send-keys -t s "cd $R/repo && OSTRAKON_HUB_URL=http://127.0.0.1:$HUB_PORT OSTRAKON_HUB_TOKEN=t $ROOT/bin/ostrakon scratch" Enter
+wait_for 'ctrl+s send to cc' >/dev/null
+shot send-hint
+T send-keys -t s C-s
+wait_for 'sending…' >/dev/null
+# The hub hasn't answered: the page still takes keys while the send waits.
+T send-keys -t s -l '!'
+echo "  typed during the send in $(wait_for 'call the plumber!') ms"
+grep -qF 'sending…' <(screen) || fail "the send finished before the typing showed, so this proves nothing"
+# The line is cut at 60 columns.
+echo "  the hub gave up in $(wait_for 'Saved to cc. Only on this machine for now: the hub') ms"
+shot sent-hub-unreachable
+note=$(sent)
+[ "$(body "$note")" = 'call the plumber' ] || fail "the note isn't the line: $(cat "$note")"
+grep -qx 'projectKey: github.com/me/cc' "$note" || fail "the note isn't filed under cc: $(cat "$note")"
+grep -qx 'by: you' "$note" || fail "the note isn't by you: $(cat "$note")"
+echo "  ok: saved under cc while the hub hung, and the page kept taking keys"
+# To the start of the next line, select down two lines (home and end are the page's, ctrl+a the
+# line's), and send both lines as one note.
+T send-keys -t s Down C-a S-Down S-Down C-s
+wait_for 'sending…' >/dev/null
+wait_for 'Saved to cc.' >/dev/null
+note=$(sent)
+[ "$(body "$note")" = $'first of two\nsecond of two' ] || fail "the selection wasn't one note with both lines: $(cat "$note")"
+echo "  ok: a selection over two lines is one note, newline kept"
+# The last line: alt+> to the bottom of the page.
+T send-keys -t s M-'>' C-s
+wait_for 'Not sent: No single project named "nope". Known: cc.' >/dev/null
+shot sent-refused
+[ "$(grep -l -x 'not filed' "$NOTES"/*.md 2>/dev/null)" = '' ] || fail "an unknown @name saved a note"
+T send-keys -t s C-q
+wait_for 'sh>' >/dev/null
+[ "$(cat "$R/page/scratch.md")" = $'call the plumber!\nfirst of two\nsecond of two\n@nope not filed' ] || fail "a send changed the page: $(cat "$R/page/scratch.md")"
+T send-keys -t s "cd - >/dev/null && clear" Enter
+echo "  ok: an unknown @name is refused with the known names, and sends never change the page"
 
 echo "a 5,000-line page: the status line stays, and alt+> / alt+< (sent as ESC > / ESC <) reach the bottom and top"
 for i in $(seq 0 4999); do echo "line $i with a few more words on it"; done > "$R/page/scratch.md"

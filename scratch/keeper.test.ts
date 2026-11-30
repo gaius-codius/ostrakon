@@ -50,8 +50,8 @@ const fakeTimers = () => {
   return { timers, advance }
 }
 
-type Setup = { dir?: string; readOnly?: boolean; clock?: () => Date }
-const setup = ({ dir = temp(), readOnly = false, clock }: Setup = {}) => {
+type Setup = { dir?: string; readOnly?: boolean; clock?: () => Date; autosave?: boolean }
+const setup = ({ dir = temp(), readOnly = false, clock, autosave }: Setup = {}) => {
   const opened = openPage(dir)
   const { timers, advance } = fakeTimers()
   const events: KeeperEvent[] = []
@@ -61,6 +61,7 @@ const setup = ({ dir = temp(), readOnly = false, clock }: Setup = {}) => {
     opened,
     readOnly,
     timers,
+    autosave,
     report: e => events.push(e),
     now: clock,
     editor: {
@@ -116,6 +117,15 @@ test('while typing goes on, the page still reaches the disk at least once a seco
   for (let i = 0; i < seen.length; i += 1) expect(written.slice(0, i + 1).length - (seen[i]?.length ?? 0)).toBeLessThanOrEqual(10)
   advance(DELAY.save)
   expect(disk()).toBe(written)
+})
+
+test('with autosave held off, typing reaches the disk only on quit', () => {
+  const { keeper, type, advance, disk } = setup({ autosave: false })
+  type('call the plumber')
+  advance(DELAY.saveAtMost + DELAY.poll * 2)
+  expect(disk()).toBeUndefined()
+  expect(keeper.finish()).toBeUndefined()
+  expect(disk()).toBe('call the plumber')
 })
 
 test("an untouched page isn't written on quit, so a stale window can't put an older page back; the cursor is", () => {
