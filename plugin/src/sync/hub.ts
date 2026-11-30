@@ -36,7 +36,10 @@ export const hubAdapter = (fetch: Fetch, hubUrl: string, token: string): SyncAda
     Array.isArray(value)
       ? value.flatMap(entry => {
           const { id, reason } = (entry ?? {}) as { id?: unknown; reason?: unknown }
-          return typeof id === 'string' ? [{ id, reason: typeof reason === 'string' ? reason : 'no reason given' }] : []
+          // One line for the footer, without control characters, and short like the 4xx reason above.
+          const printable = typeof reason === 'string' ? [...reason].map(char => (char < ' ' || char === '\u007f' ? ' ' : char)).join('') : ''
+          const said = [...printable.replaceAll(/\s+/g, ' ').trim()].slice(0, 80).join('')
+          return typeof id === 'string' ? [{ id, reason: said || 'no reason given' }] : []
         })
       : []
 

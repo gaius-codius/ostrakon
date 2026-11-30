@@ -329,9 +329,11 @@ check why the cache test is flaky on CI. started after the redis bump, only on t
 type SyncAdapter = {
   name: string
   // Changes after `cursor` (null: everything), waiting up to `waitS` for one (the long poll).
-  pull(cursor: string | null, waitS: number): Promise<{ notes: Note[]; cursor: string }>
-  // Resolves the other side's copy of each note after its merge.
-  push(changed: Note[]): Promise<Note[]>
+  // `hub` names the other side's current run (§9.4).
+  pull(cursor: string | null, waitS: number): Promise<{ notes: Note[]; cursor: string; hub?: string }>
+  // Resolves the other side's copy of each note after its merge, its run, and the notes it
+  // refused with their reasons (§9.4).
+  push(changed: Note[]): Promise<{ notes: Note[]; hub?: string; rejected?: { id: string; reason: string }[] }>
 }
 ```
 - **The core** (`plugin/src/sync/core.ts`) owns everything else: merge (§6.3), the change queue, backoff and status (shown in the pane footer, not the status line).
@@ -458,7 +460,7 @@ A machine that stays on, with Bun installed, systemd (for the unit in `server/`)
 
 ### 9.4 Mod side
 - Options `hubUrl` and `hubToken`; the folder adapter's is `mirrorDir` (§7.2).
-- The hub adapter uses `$.http.fetch` with a long-poll `pull`. When the hub is unreachable the mod keeps working locally and the footer shows `hub offline · N queued` (or `hub refused the token · N queued`). While sync works the footer says nothing.
+- The hub adapter uses `$.http.fetch` with a long-poll `pull`. When the hub is unreachable the mod keeps working locally and the footer shows `hub offline · N queued` (or `hub refused the token · N queued`). While sync works the footer says nothing, unless the hub refused a note (below).
 - **A refused note:** when a push's answer lists a note in `rejected` (§9.2, the size cap), the note stays queued and the footer shows `hub refused: <reason> · N queued`; the rest of the batch syncs, so the hub still counts as reachable. That revision isn't sent again. It goes again when it changes here, or when a pull brings the hub's copy of it (another machine trimmed it, the hub restarted). What was refused is kept per session, so a new session sends it once more.
 - **Hub runs:** every response names the hub's run (a random id per start). A client that sees it change drops its cursor and what it knew the hub held and does a full pull, so a restored or wiped hub gets every note back from the machines that have them.
 - **Several sessions on one machine** each run the loop. Pushes and absorbs are idempotent (merge, per-note locks); the cost is N long polls and repeated identical pushes.

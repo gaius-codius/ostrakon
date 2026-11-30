@@ -7,6 +7,7 @@ import { createStore } from '../src/store'
 import type { Store } from '../src/store'
 import { PUSH_BATCH, SyncRefused, createSync, fingerprint } from '../src/sync/core'
 import type { SyncAdapter, SyncIO, SyncStatus } from '../src/sync/core'
+import { hubAdapter } from '../src/sync/hub'
 import { MemDir, memIO } from './memdir'
 import type { MemIO } from './memdir'
 
@@ -578,6 +579,67 @@ describe('sync', () => {
     expect(last(office)?.problem).toBe('')
   })
 
+  test('a hub that restarts is asked again for what its last run refused', async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const office = machine('office')
+    await office.store.loadAll(office.io)
+    const sync = createSync(hub.adapter())
+    await sync.pull(office.sync)
+    const long = await office.store.create(office.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await sync.push(office.sync)
+    // Upgraded with a higher cap: the new run never held the note, so no pull brings it.
+    hub.maxText = Infinity
+    hub.restart(false)
+    await sync.pull(office.sync)
+    expect(hub.sent).toEqual([long.id, long.id])
+    expect(hub.notes.has(long.id)).toBe(true)
+    expect(last(office)).toEqual({ isOnline: true, queued: 0, problem: '' })
+  })
+
+  test("a refusal is kept when taking the rest of the hub's answer in fails", async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const office = machine('office')
+    await office.store.loadAll(office.io)
+    const sync = createSync(hub.adapter())
+    await sync.pull(office.sync)
+    const long = await office.store.create(office.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    const short = await office.store.create(office.io, { text: 'short', by: 'you', project: CC })
+    const absorb = office.sync.absorb
+    office.sync.absorb = async () => {
+      throw new Error('disk full')
+    }
+    // The hub's copy of the short note differs (it ran its own merge), so it is written here.
+    const put = hub.put.bind(hub)
+    hub.put = note => ({ ...put(note), context: { branch: 'hub' } })
+    await sync.push(office.sync).catch(() => undefined)
+    office.sync.absorb = absorb
+    hub.put = put
+    await sync.push(office.sync)
+    expect(hub.sent.filter(id => id === long.id)).toHaveLength(1)
+    expect(hub.notes.has(short.id)).toBe(true)
+  })
+
+  test('an old push error goes once only refused notes are left, though they stay queued', async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const office = machine('office')
+    await office.store.loadAll(office.io)
+    const sync = createSync(hub.adapter())
+    await sync.pull(office.sync)
+    await office.store.create(office.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await sync.push(office.sync)
+    hub.refuse = 'hub refused: busy'
+    const short = await office.store.create(office.io, { text: 'short', by: 'you', project: CC })
+    await sync.push(office.sync)
+    expect(last(office)?.problem).toBe('hub refused: busy')
+    // Another session delivers the same revision; this one learns of it from a pull.
+    hub.put(office.io.view[short.id] as Note)
+    await sync.pull(office.sync)
+    expect(last(office)).toEqual({ isOnline: true, queued: 1, problem: 'hub refused: too long: a note holds at most 64 KB' })
+  })
+
   test('a retry armed before the queue emptied is called off, and a later failure arms a fresh one', async () => {
     const hub = new FakeHub()
     const office = machine('office')
@@ -605,5 +667,17 @@ describe('sync', () => {
     await office.store.create(office.io, { text: 'y', by: 'you', project: null })
     await sync.push(office.sync)
     expect(timers).toHaveLength(1)
+  })
+})
+
+describe('hub adapter', () => {
+  test("a refusal's reason comes as one short line, and one without a note id is left out", async () => {
+    const rejected = [{ id: 'A', reason: `too long\n\u001b[31mred\u0007 ${'x'.repeat(100)}` }, { id: 'B' }, { reason: 'no id' }, null]
+    const fetch = async () => ({ status: 200, ok: true, text: JSON.stringify({ notes: [], rejected }) })
+    const answer = await hubAdapter(fetch, 'https://hub.test', 'secret').push([])
+    expect(answer.rejected).toEqual([
+      { id: 'A', reason: `too long [31mred ${'x'.repeat(63)}` },
+      { id: 'B', reason: 'no reason given' },
+    ])
   })
 })

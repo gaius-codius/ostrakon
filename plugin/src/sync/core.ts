@@ -143,8 +143,9 @@ export const createSync = (adapter: SyncAdapter) => {
   const report = async (io: SyncIO) => {
     const dirty = dirtyOf(await io.local().catch(() => ({})))
     const queued = dirty.length
-    // Nothing left to send (a pull brought the same revisions): an old push error is moot.
-    if (queued === 0) {
+    // Nothing left to send (a pull brought the same revisions, or only refused notes are left):
+    // an old push error is moot.
+    if (dirty.every(note => refusalOf(note) !== undefined)) {
       pushProblem = ''
       pushFailures = 0
       isRetryScheduled = false
@@ -153,7 +154,7 @@ export const createSync = (adapter: SyncAdapter) => {
     // A note the other side refused leaves it reachable (the rest syncs) but is said, like a
     // refused batch.
     const refusal = dirty.map(refusalOf).find(found => found !== undefined)
-    const problem = !isReachable ? pullProblem : pushProblem || (refusal ? `hub refused: ${refusal.reason}`.slice(0, 80) : '')
+    const problem = !isReachable ? pullProblem : pushProblem || (refusal ? `${adapter.name} refused: ${refusal.reason}` : '')
     const next = { isOnline: isReachable && pushProblem === '', queued, problem }
     if (next.isOnline === status.isOnline && next.queued === status.queued && next.problem === status.problem) return
     status = next
@@ -237,11 +238,13 @@ export const createSync = (adapter: SyncAdapter) => {
                 restart()
                 break
               }
-              await take(io, answer.notes)
+              // Before taking the rest in: a restart meanwhile clears them, and a failing write
+              // here doesn't lose them.
               for (const { id, reason } of answer.rejected ?? []) {
                 const note = batch.find(sent => sent.id === id)
                 if (note) refused.set(id, { fingerprint: fingerprint(note), reason })
               }
+              await take(io, answer.notes)
             }
             pushProblem = ''
             pushFailures = 0
@@ -267,6 +270,8 @@ export const createSync = (adapter: SyncAdapter) => {
   const restart = () => {
     cursor = null
     epoch += 1
+    // A new run may take what the old one refused (a raised cap, a fixed hub): ask it once.
+    refused.clear()
   }
 
   // One pull. A full one (each session's first, and after the other side restarted) takes
