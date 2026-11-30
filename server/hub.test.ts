@@ -147,7 +147,7 @@ describe('hub', () => {
 
   test('a note over 64 KB is refused with the reason and stores nothing; one at 64 KB lands', async () => {
     const { call, hub } = fresh()
-    const over = 'é'.repeat(MAX_BYTES / 2) + 'x'
+    const over = `${'é'.repeat(MAX_BYTES / 2)}x`
     const response = await call('/api/notes', {
       method: 'POST',
       body: JSON.stringify({ notes: [note(A, { text: over }), note(B, { text: 'x'.repeat(MAX_BYTES) })] }),
