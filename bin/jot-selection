@@ -44,10 +44,10 @@ fi
 if has timeout; then read_selection=(timeout 5 "${read_selection[@]}"); fi
 
 # The selection goes to a private temp file, never into a shell variable (which drops trailing
-# newlines and NUL bytes, and is slow on a large selection), and only as far as jot's cap: 8 KB,
+# newlines and NUL bytes, and is slow on a large selection), and only as far as jot's cap: 64 KB,
 # plus a newline jot drops, plus one byte to see it's over. jot gets it only once the tool has
 # finished well, so a tool killed halfway never saves the start of a selection.
-CAP=$((8192 + 3))
+CAP=$((65536 + 3))
 dir=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
 selection=$(mktemp "${dir%/}/ostrakon-selection.XXXXXX") || exit 1
 err=$(mktemp "${dir%/}/ostrakon-selection.XXXXXX") || exit 1
