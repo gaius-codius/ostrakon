@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 
 import type { Note } from '../types'
 import { MemDir } from './memdir'
@@ -126,4 +127,78 @@ test('a hub out of reach is only the footer, never the load report', { options: 
   const { clock } = await startSession($, on, dir)
   await clock.advance(4100)
   expect(reportOf(dir).problems).toEqual([])
+})
+
+// The kit keeps $.state across session.end; /clear and /resume reset it once the end's hooks have
+// all returned. `end` ends the session, then makes the footer's sync values read as never written
+// until the mod writes them again, as after the reset; then the mod's deferred reload runs.
+type Clock = Awaited<ReturnType<typeof startSession>>['clock']
+const resetSyncOnEnd = (on: Parameters<typeof startSession>[1]) => {
+  const reset = new Set<string>()
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('state.get', async (_, e, next) => {
+    const answer = await next(e)
+    if (!reset.has((e as { key?: string }).key ?? '') || answer.value === undefined) return answer
+    return { value: { version: answer.value.version, value: undefined } }
+  })
+  on('state.set', async (_, e, next) => {
+    const set = await next(e)
+    if (set.value?.isSet) reset.delete((e as { key?: string }).key ?? '')
+    return set
+  })
+  return async ($: Engine, clock: Clock, reason: 'clear' | 'resume') => {
+    await $.session.end({ reason, sessionId: 'sess-1' } as never)
+    reset.add('sync')
+    reset.add('mirror')
+    await clock.advance(200)
+  }
+}
+
+const offline = () => ({ deny: 'connect ECONNREFUSED' })
+const tokenRefused = () => ({ value: { status: 401, ok: false, headers: {}, text: '{"error":"unauthorized"}' } })
+
+for (const reason of ['clear', 'resume'] as const) {
+  for (const [what, fetch, footer] of [
+    ['is unreachable', offline, 'hub offline · 1 queued'],
+    ['refused the token', tokenRefused, 'hub refused the token · 1 queued'],
+  ] as const) {
+    test(`after /${reason} the footer still says the hub ${what}`, { options: HUB }, async ($, on) => {
+      const dir = new MemDir()
+      put(dir, MINE, 'a local note', CC, 5)
+      on('http.fetch', fetch)
+      const end = resetSyncOnEnd(on)
+      const { clock } = await startSession($, on, dir)
+      await clock.advance(10)
+      const before = await mountPane($)
+      expect(await texts(before)).toContain(footer)
+      await before.unmount()
+      await end($, clock, reason)
+      const ui = await mountPane($)
+      expect(await texts(ui)).toContain(footer)
+      await ui.unmount()
+    })
+  }
+}
+
+test("after /clear the footer still gives the hub's reason for a note it refused", { options: HUB }, async ($, on) => {
+  const dir = new MemDir()
+  put(dir, MINE, 'a local note', CC, 5)
+  const waiting: (() => void)[] = []
+  on('http.fetch', async ($, e) => {
+    if (e.url.includes('/api/notes')) {
+      const notes = (JSON.parse(bodyText(e.init?.body)) as { notes: Note[] }).notes
+      const rejected = notes.map(note => ({ id: note.id, reason: 'too long: a note holds at most 64 KB' }))
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], rejected, cursor: 1 }) } }
+    }
+    if (e.url.includes('wait=25')) await new Promise<void>(resolve => waiting.push(resolve))
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], cursor: 1 }) } }
+  })
+  const end = resetSyncOnEnd(on)
+  const { clock } = await startSession($, on, dir)
+  await clock.advance(10)
+  await end($, clock, 'clear')
+  const ui = await mountPane($)
+  expect((await texts(ui)).find(text => text.startsWith('hub refused'))).toMatch(/^hub refused: too long.*· 1 queued$/)
+  await ui.unmount()
+  for (const release of waiting) release()
 })

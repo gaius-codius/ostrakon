@@ -326,7 +326,8 @@ const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
     // A refusal (a wrong token, a note the hub won't take) goes in the load report too; being
     // offline is ordinary (a laptop away from home), so it stays in the footer only.
     if (status.problem !== '' && status.problem !== 'offline') recordProblem($, syncing.name, status.problem)
-    await setSyncState($, syncing, () => ({ isOn: true, ...status }))
+    // The status as it stands when the write lands: a write that waited never puts back an older one.
+    await setSyncState($, syncing, () => ({ isOn: true, ...syncing.sync.status() }))
   },
   warn: text => noteProblem($, 'sync', text),
 })
@@ -1890,6 +1891,9 @@ export const register: Register = (on, options) => {
       storeIO($)
         .then(store.loadAll)
         .catch(error => reportStorage($, error))
+      // The sync loops live on, but each publishes its status only when it changes: say it again,
+      // or the footer forgets an offline hub or a refused note until something changes.
+      for (const syncing of syncs) void setSyncState($, syncing, () => ({ isOn: true, ...syncing.sync.status() }))
     })
     return ended
   })
