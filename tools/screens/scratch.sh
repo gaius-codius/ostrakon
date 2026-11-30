@@ -219,8 +219,9 @@ echo "ctrl+s sends the line or the selection as a note, filed under the starting
 # already has under that project, so the notes know it.
 NOTES=$R/home/.local/share/ostrakon/notes
 mkdir -p "$R/repo" "$NOTES"
-git -C "$R/repo" init -q
-git -C "$R/repo" remote add origin https://github.com/me/cc.git
+# A GIT_DIR or GIT_WORK_TREE from the caller would point these at another repository.
+env -u GIT_DIR -u GIT_WORK_TREE git -C "$R/repo" init -q
+env -u GIT_DIR -u GIT_WORK_TREE git -C "$R/repo" remote add origin https://github.com/me/cc.git
 (cd "$ROOT/server" && bun -e '
   import { serializeNote } from "../plugin/src/frontmatter"
   const stamp = "2026-11-01T00:00:00.000Z"

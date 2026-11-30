@@ -138,7 +138,12 @@ export const run = async (env: Record<string, string | undefined>, home: string)
         readOnly={readOnly}
         firstRun={firstRun}
         copy={copy}
-        send={async page => send(page, deps(), await folderKey)}
+        send={async page => {
+          const result = await send(page, deps(), await folderKey)
+          // The hint follows what this send found, so it never names a project the notes lost.
+          if (result.sendTo !== undefined) draw(result.sendTo ?? undefined)
+          return result
+        }}
         sendTo={sendTo}
         onReady={(page, news) => {
           editor = page
@@ -151,8 +156,10 @@ export const run = async (env: Record<string, string | undefined>, home: string)
     )
   draw()
   folderKey = folderProjectKey(cwd, gitIn(cwd, env)).catch(() => undefined)
-  void folderKey.then(key => {
-    const project = knownFolderProject(deps(), key)
-    if (project) draw(project.label)
-  })
+  void folderKey
+    .then(key => {
+      const project = knownFolderProject(deps(), key)
+      if (project) draw(project.label)
+    })
+    .catch(() => {})
 }

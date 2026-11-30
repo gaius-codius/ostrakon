@@ -75,7 +75,7 @@ describe('what ctrl+s takes', () => {
 describe('send', () => {
   test('saves the trimmed line as a note of yours, unfiled with no folder project', async () => {
     const { deps, saved } = setup()
-    expect(await send('  call the plumber  ', deps, undefined)).toEqual({ kind: 'saved', saved: 'Saved.' })
+    expect(await send('  call the plumber  ', deps, undefined)).toEqual({ kind: 'saved', saved: 'Saved.', sendTo: null })
     expect(saved().map(note => [note.text, note.by, note.origin, note.project])).toEqual([['call the plumber', 'you', 'desk', null]])
   })
 
@@ -93,13 +93,23 @@ describe('send', () => {
 
   test("without @name, it goes to the starting folder's project when the notes know it", async () => {
     const { deps, saved } = setup()
-    expect(await send('rename the flag', deps, tools.key)).toEqual({ kind: 'saved', saved: 'Saved to tools.' })
+    expect(await send('rename the flag', deps, tools.key)).toEqual({ kind: 'saved', saved: 'Saved to tools.', sendTo: 'tools' })
     expect(saved().map(note => note.project?.key)).toEqual([tools.key])
+  })
+
+  test("the folder's project goes by its exact key: another project whose key differs only in case doesn't make it ambiguous", async () => {
+    const { deps, saved } = setup()
+    const shouty = { key: 'github.com/Me/cc', name: 'cc', path: '/x/cc' }
+    const dir = join(deps.home, '.local/share/ostrakon/notes')
+    writeFileSync(join(dir, '01JA7K2M3Q9X4ZB6C8D0EFGHJ9.md'), serializeNote(older('01JA7K2M3Q9X4ZB6C8D0EFGHJ9', shouty)))
+    const result = await send('call the plumber', deps, cc.key)
+    expect(result.kind).toBe('saved')
+    expect(saved().map(note => note.project?.key)).toEqual([cc.key])
   })
 
   test("a starting folder the notes don't know sends it unfiled", async () => {
     const { deps, saved } = setup()
-    expect(await send('rename the flag', deps, 'github.com/me/new')).toEqual({ kind: 'saved', saved: 'Saved.' })
+    expect(await send('rename the flag', deps, 'github.com/me/new')).toEqual({ kind: 'saved', saved: 'Saved.', sendTo: null })
     expect(saved().map(note => note.project)).toEqual([null])
   })
 
@@ -119,13 +129,13 @@ describe('send', () => {
     expect(await send('x'.repeat(MAX_BYTES + 1), deps, undefined)).toEqual({ kind: 'refused', why: TOO_LONG })
     expect(await send(`@cc ${'é'.repeat(MAX_BYTES / 2 + 1)}`, deps, undefined)).toEqual({ kind: 'refused', why: TOO_LONG })
     expect(saved()).toEqual([])
-    expect(await send('x'.repeat(MAX_BYTES), deps, undefined)).toEqual({ kind: 'saved', saved: 'Saved.' })
+    expect(await send('x'.repeat(MAX_BYTES), deps, undefined)).toMatchObject({ kind: 'saved', saved: 'Saved.' })
   })
 
   test("an unreachable hub: the note is saved here, and the hub's message comes back", async () => {
     const { deps, saved } = setup({ OSTRAKON_HUB_URL: 'http://127.0.0.1:9', OSTRAKON_HUB_TOKEN: 't' })
     const result = await send('call the plumber', deps, undefined)
-    expect(result).toEqual({ kind: 'saved', saved: 'Saved.', hub: expect.stringContaining('the hub is unreachable') })
+    expect(result).toMatchObject({ kind: 'saved', saved: 'Saved.', hub: expect.stringContaining('the hub is unreachable') })
     expect(saved().map(note => note.text)).toEqual(['call the plumber'])
   })
 
@@ -160,6 +170,10 @@ describe("the starting folder's project", () => {
     expect(await folderProjectKey('/w/tools-wt/sub', git)).toBe('path:/w/tools')
   })
 
+  test('the remote counts even when the repository lookup fails', async () => {
+    expect(await folderProjectKey('/w/cc', fakeGit({ 'remote get-url --push origin': 'git@github.com:me/cc.git' }))).toBe(cc.key)
+  })
+
   test("a folder that isn't a repository is its own path", async () => {
     expect(await folderProjectKey('/home/me/notes', fakeGit({}))).toBe('path:/home/me/notes')
   })
@@ -176,7 +190,7 @@ describe("the starting folder's project", () => {
 
   test('is known only when a note has it, with its label', () => {
     const { deps } = setup()
-    expect(knownFolderProject(deps, tools.key)).toEqual({ key: tools.key, label: 'tools' })
+    expect(knownFolderProject(deps, tools.key)).toEqual({ project: tools, label: 'tools' })
     expect(knownFolderProject(deps, 'github.com/me/new')).toBeUndefined()
     expect(knownFolderProject(deps, undefined)).toBeUndefined()
   })

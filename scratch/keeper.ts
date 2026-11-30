@@ -54,7 +54,7 @@ type Options = {
   timers?: Timers
   // The wall clock: conflict copies' names, and how recent a file's mtime is.
   now?: () => Date
-  // False holds autosave off, so only quitting (ctrl+q, a signal) writes typing: for
+  // False holds autosave off, so only quitting (ctrl+q, a signal) writes typing, polls included: for
   // tools/screens/scratch.sh, whose signal steps prove the signal's save (run.tsx, AUTOSAVE_OFF).
   autosave?: boolean
 }
@@ -178,7 +178,7 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
       const theirs = readPageIfThere(dir)
       if (theirs === undefined) {
         stamp = undefined
-        if (readOnly || editor.text() === '') return
+        if (readOnly || editor.text() === '' || !autosave) return
         base = undefined
         save()
         return
@@ -189,7 +189,7 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
       }
       if (readOnly || editor.text() === base) reload(theirs, current)
       // While saves fail, the retry has it: each poll trying again would only fail again.
-      else if (failing === undefined) save()
+      else if (failing === undefined && autosave) save()
     } catch {
       // Unreadable for now (a permission change mid-edit): the next save reports it.
     } finally {

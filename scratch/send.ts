@@ -8,14 +8,20 @@
 import { labelsOf } from '../plugin/src/model.ts'
 import { basename, folderKey, normalizeRemote } from '../plugin/src/project.ts'
 import { isTooLong, TOO_LONG } from '../server/cap.ts'
-import { type JotDeps, jot, knownProjects, notesDirOf, settingsFileOf, settingsOf } from '../server/jot.ts'
+import { type Filed, type JotDeps, jot, knownProjects, notesDirOf, settingsFileOf, settingsOf } from '../server/jot.ts'
 import { HELPER_MS } from './helper.ts'
 
 export type SendResult =
   // Saved: `Saved.` or `Saved to <project>.`, and what the hub said, if anything.
-  | { kind: 'saved'; saved: string; hub?: string }
-  // Not saved, and why.
-  | { kind: 'refused'; why: string }
+  (
+    | { kind: 'saved'; saved: string; hub?: string }
+    // Not saved, and why.
+    | { kind: 'refused'; why: string }
+  ) & {
+    // Where a send without @name goes now, read for this one: the folder project's label, or null for
+    // unfiled. Absent when this send didn't read it (an @name, empty text). The hint follows it.
+    sendTo?: string | null
+  }
 
 export const NOTHING = 'nothing to send'
 export const needsNote = (at: string) => `${at} needs a note after it`
@@ -50,12 +56,13 @@ export const gitIn =
 
 // The project key of the folder, as a session there would have it (plugin/hooks/register.tsx
 // currentProject): the `origin` remote (push URL first), normalized, else the repository's root (the
-// main working tree's, for a worktree), else the folder itself.
+// main working tree's, for a worktree), else the folder itself. The remote first, so a repository
+// lookup that fails or times out still finds a project the notes know by its remote.
 export const folderProjectKey = async (cwd: string, git: Git) => {
-  const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])
-  if (common === undefined) return folderKey(cwd)
   const remote = await git(['remote', 'get-url', '--push', 'origin'])
   if (remote !== undefined) return normalizeRemote(remote)
+  const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  if (common === undefined) return folderKey(cwd)
   const root = common.endsWith('/.git') ? common.slice(0, -'/.git'.length) : await git(['rev-parse', '--show-toplevel'])
   return folderKey(root ?? cwd)
 }
@@ -71,12 +78,12 @@ const notesDir = (deps: JotDeps) => {
 
 // The folder's project when the notes know it, with its label as the pane shows it; else undefined
 // (a send goes unfiled). Read at each send, so a project the notes learn meanwhile counts.
-export const knownFolderProject = (deps: JotDeps, key: string | undefined) => {
+export const knownFolderProject = (deps: JotDeps, key: string | undefined): Filed | undefined => {
   if (key === undefined) return undefined
   const dir = notesDir(deps)
   const projects = dir === undefined ? [] : knownProjects(dir)
   const known = projects.find(project => project.key === key)
-  return known === undefined ? undefined : { key, label: labelsOf(projects).get(key) ?? (known.name || basename(key)) }
+  return known === undefined ? undefined : { project: known, label: labelsOf(projects).get(key) ?? (known.name || basename(key)) }
 }
 
 // Sends the text as a note. Never throws: every outcome is a result for the status line.
@@ -86,21 +93,27 @@ export const send = async (text: string, deps: JotDeps, folderKeyOf: string | un
   const at = AT.exec(trimmed)
   let args: string[]
   let body = trimmed
+  // The folder's project goes to jot() as itself, never as a name to match.
+  let filed: Filed | undefined
+  let to: { sendTo?: string | null } = {}
   if (at) {
     body = (at[2] ?? '').trim()
     if (body === '') return { kind: 'refused', why: needsNote(`@${at[1]}`) }
-    args = ['--project', at[1] ?? '', '--', body]
-  } else {
-    const project = knownFolderProject(deps, folderKeyOf)
-    args = project === undefined ? ['--', body] : ['--project', project.key, '--', body]
   }
   if (isTooLong(body)) return { kind: 'refused', why: TOO_LONG }
+  if (at) args = ['--project', at[1] ?? '', '--', body]
+  else {
+    filed = knownFolderProject(deps, folderKeyOf)
+    to = { sendTo: filed?.label ?? null }
+    args = ['--', body]
+  }
   try {
-    const result = await jot(args, deps)
-    if (result.code !== 0) return { kind: 'refused', why: (result.err[0] ?? 'not saved').replace(/^ostrakon jot: /, '') }
+    const result = await jot(args, deps, filed)
+    if (result.code !== 0) return { kind: 'refused', why: (result.err[0] ?? 'not saved').replace(/^ostrakon jot: /, ''), ...to }
     const hub = result.err.join(' ')
-    return hub === '' ? { kind: 'saved', saved: result.out[0] ?? 'Saved.' } : { kind: 'saved', saved: result.out[0] ?? 'Saved.', hub }
+    const saved = result.out[0] ?? 'Saved.'
+    return hub === '' ? { kind: 'saved', saved, ...to } : { kind: 'saved', saved, hub, ...to }
   } catch (e) {
-    return { kind: 'refused', why: e instanceof Error ? e.message : String(e) }
+    return { kind: 'refused', why: e instanceof Error ? e.message : String(e), ...to }
   }
 }

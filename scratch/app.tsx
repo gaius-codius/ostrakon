@@ -55,6 +55,9 @@ export const STATUS = {
   notSent: (why: string) => `${GLYPH.problem} Not sent: ${why}`,
 } as const
 
+// Longer than a key repeat's first delay (about 250 to 600 ms), so a held ctrl+s sends once.
+export const SEND_REPEAT_MS = 700
+
 function characters(n: number) {
   return n === 1 ? '1 character' : `${n} characters`
 }
@@ -149,7 +152,7 @@ export type ScratchProps = {
   send?: (text: string) => Promise<SendResult>
   // The project a send without @name goes to, as its label; undefined for none.
   sendTo?: string
-  // The undo history's clock, for tests.
+  // The clock (the undo history, a held ctrl+s), for tests.
   now?: () => number
   // The page, once the textarea is there, and where the keeper's news goes.
   onReady?: (editor: Editor, show: (event: KeeperEvent) => void) => void
@@ -176,6 +179,9 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   // Only the latest copy's, and the latest send's, result reaches the status line.
   const copies = useRef(0)
   const sends = useRef(0)
+  // The last ctrl+s's text and time: without the kitty protocol a held key has no repeat flag, so
+  // the same text again within SEND_REPEAT_MS of the last press is that key held, not a new send.
+  const lastSend = useRef<{ text: string; at: number }>(undefined)
   const [help, setHelp] = useState(false)
   // Read by the key handler: two keys in one read both arrive before React draws the first's change.
   const helpShown = useRef(false)
@@ -239,6 +245,10 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
     const a = area.current
     if (!a || !send) return
     const text = textToSend(a.plainText, cursorIndex(a), a.hasSelection() ? a.getSelectedText() : '')
+    const at = (now ?? Date.now)()
+    const held = lastSend.current?.text === text && at - lastSend.current.at < SEND_REPEAT_MS
+    lastSend.current = { text, at }
+    if (held) return
     const nth = ++sends.current
     const answer = (result: SendResult) => {
       if (nth !== sends.current) return

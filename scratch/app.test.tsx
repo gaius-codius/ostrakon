@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { RGBA, type TextareaRenderable } from '@opentui/core'
 import { testRender } from '@opentui/react/test-utils'
 
-import { keepLine, Scratch, STATUS } from './app.tsx'
+import { keepLine, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
 import { type Copy, createCopy } from './clipboard.ts'
 import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { PAUSE_MS } from './history.ts'
@@ -820,6 +820,23 @@ test('a held ctrl+s sends once', async () => {
   t.renderer.stdin.emit('data', Buffer.from('\x1b[115;5u\x1b[115;5:2u\x1b[115;5:2u'))
   await settle(t)
   expect(sent).toEqual(['call the plumber'])
+})
+
+test('a held ctrl+s without the kitty protocol (no repeat flag) sends once; a press after a pause sends again', async () => {
+  const { sent, send } = sender()
+  let clock = 0
+  const { t, keys } = await open('call the plumber', { width: 60, send, now: () => clock })
+  keys.pressKey('s', { ctrl: true })
+  for (let i = 0; i < 5; i++) {
+    clock += 40
+    keys.pressKey('s', { ctrl: true })
+  }
+  await settle(t)
+  expect(sent).toEqual(['call the plumber'])
+  clock += SEND_REPEAT_MS
+  keys.pressKey('s', { ctrl: true })
+  await settle(t)
+  expect(sent).toEqual(['call the plumber', 'call the plumber'])
 })
 
 test('the hint names the project a send goes to', async () => {
