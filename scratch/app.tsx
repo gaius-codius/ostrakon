@@ -18,7 +18,8 @@ export const STATUS = {
   readOnlyNoLock: (why: string) => `Read-only: can't lock the page: ${why}`,
   // A save failed; it's retried every 5 s and the text stays in the window.
   failed: (why: string) => `${GLYPH.problem} Couldn't save: ${why}`,
-  quitAnyway: (why: string) => `${GLYPH.problem} Couldn't save: ${why} · ctrl+q again quits without saving`,
+  // The ask goes first: a long reason (a path) would push it off a narrow status line.
+  quitAnyway: (why: string) => `${GLYPH.problem} Not saved. ctrl+q again quits without saving · ${why}`,
   saved: 'Saved.',
   reloaded: 'Reloaded: changed on disk.',
   conflict: (copy: string) => `Changed on disk too. That version is in ${copy}.`,

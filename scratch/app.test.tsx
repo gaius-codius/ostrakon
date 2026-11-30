@@ -283,7 +283,7 @@ test('ctrl+q hands the text and the cursor to be saved', async () => {
 test('a save that fails on ctrl+q says so and keeps the page open; ctrl+q again quits without saving', async () => {
   const forced: boolean[] = []
   const { t, keys, area } = await open('keep me', {
-    width: 80,
+    width: 100,
     onQuit: (_, force) => {
       forced.push(force)
       return force ? undefined : 'EACCES: permission denied'
@@ -291,11 +291,21 @@ test('a save that fails on ctrl+q says so and keeps the page open; ctrl+q again 
   })
   keys.pressKey('q', { ctrl: true })
   await settle(t)
-  expect(t.captureCharFrame()).toContain("Couldn't save: EACCES: permission denied · ctrl+q again quits without saving")
+  expect(t.captureCharFrame()).toContain('Not saved. ctrl+q again quits without saving · EACCES: permission denied')
   expect(area().plainText).toBe('keep me')
   keys.pressKey('q', { ctrl: true })
   await settle(t)
   expect(forced).toEqual([false, true])
+})
+
+test('the quit ask stays in view on a narrow window, whatever the reason', async () => {
+  const { t, keys } = await open('keep me', {
+    width: 50,
+    onQuit: () => "EACCES: permission denied, open '/a/very/long/path/to/the/scratch/folder/scratch.md'",
+  })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(t.captureCharFrame().split('\n')[9]).toContain('ctrl+q again quits without saving')
 })
 
 test('any other key between the two ctrl+q disarms the quit without saving', async () => {

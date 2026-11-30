@@ -581,7 +581,7 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 - **Line endings:** the editor holds lines with `\n`. A page saved with CRLF throughout is written back with CRLF; a page with mixed endings is taken as it comes.
 - **On exit:** save at once on `ctrl+q`, SIGTERM, SIGHUP (window closed), SIGINT and SIGQUIT, give the lock back, then restore the terminal and exit 0. OpenTUI's own handler for these signals only restores the terminal, so the scratchpad takes them from it (`exitSignals`) and saves before anything touches the terminal: after SIGHUP there may be no terminal left.
 - **SIGKILL** can't be caught. You lose at most the last 500 ms of typing, and the terminal is left in the alternate screen with the mouse on (`reset` fixes it). Accepted.
-- **A save fails** (disk full, permissions): the status line says so in the error tone (the terminal's red) and keeps retrying every 5 s. The text stays in memory. `ctrl+q` tries once more; if that fails too it says so, and a second `ctrl+q` quits without saving. Any other key in between cancels that. A signal can't ask: it tries once and quits.
+- **A save fails** (disk full, permissions): the status line says so in the error tone (the terminal's red) and keeps retrying every 5 s. The text stays in memory. `ctrl+q` tries once more; if that fails too the status line says `⚠ Not saved. ctrl+q again quits without saving · <why>` (the ask first, so a long reason can't push it off), and a second `ctrl+q` quits without saving. Any other key in between cancels that. A signal can't ask: it tries once and quits.
 
 ### 14.5 One instance, and edits from outside
 
