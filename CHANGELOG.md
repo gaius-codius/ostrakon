@@ -10,7 +10,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 - `cmd | ostrakon jot -` saves what comes in on stdin as a note, newlines kept.
 - `ostrakon jot --selection` saves the text highlighted on the desktop and shows it in a notification. Bind it to a key (README, Save the highlighted text).
-- `ostrakon scratch` opens a plain-text page in the terminal to think on. `ctrl+q` saves it and quits, and it opens again where you left the cursor; `ctrl+g` shows the keys. It saves only on `ctrl+q` for now. Linux and macOS; `ostrakon doctor` says whether it can run.
+- `ostrakon scratch` opens a plain-text page in the terminal to think on. It saves as you type, and on `ctrl+q` or when the window closes, and opens again where you left the cursor; `ctrl+g` shows the keys. A second window opens the page read-only. An edit from another editor reloads, or, if the page has unsaved changes too, is kept as `scratch.<time>.md` beside it. Linux and macOS; `ostrakon doctor` says whether it can run.
 
 ### Changed
 
