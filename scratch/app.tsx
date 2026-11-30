@@ -1,17 +1,24 @@
 // The scratch page (SPEC §14): a textarea that fills the window and one status line under it.
 // The page reaches the keeper (keeper.ts) through `onReady` and `onChange`; ctrl+q asks `onQuit` to
-// save and quit; ctrl+g shows the keys in the page's place.
+// save and quit; ctrl+g shows the keys in the page's place. Undo (history.ts) and copy
+// (clipboard.ts) are the page's own: OpenTUI's textarea can't group undo steps, and the terminal
+// never sees a selection while the page has the mouse.
 
-import { defaultTextareaKeyBindings, KeyEvent, type PasteEvent, RGBA, type TextareaRenderable, TextAttributes } from '@opentui/core'
+import { defaultTextareaKeyBindings, type KeyBinding, KeyEvent, type PasteEvent, RGBA, type TextareaRenderable, TextAttributes } from '@opentui/core'
 import { useKeyboard } from '@opentui/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { GLYPH, MS } from '../plugin/src/ui/look.ts'
+import type { Copy } from './clipboard.ts'
+import { createHistory, type Restore } from './history.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
-import { KEY_BINDINGS, KEY_HELP, LEGACY_ALT } from './keys.ts'
+import { KEY_BINDINGS, KEY_HELP, LEGACY_ALT, NATIVE_UNDO } from './keys.ts'
 
 export const STATUS = {
   hint: `${GLYPH.capture} scratch · ctrl+g keys · ctrl+q quit`,
+  // The first run's hint: the page has the mouse, and Shift+drag hands it back to the terminal.
+  // Last, so a narrow window cuts it rather than ctrl+q.
+  hintFirst: `${GLYPH.capture} scratch · ctrl+g keys · ctrl+q quit · shift+drag selects for the terminal`,
   // Another window holds the page (lock.ts): this one shows it and takes no typing.
   readOnlyHere: 'Read-only: open in another window.',
   readOnlyOn: (host: string) => `Read-only: open on ${host}.`,
@@ -23,7 +30,17 @@ export const STATUS = {
   saved: 'Saved.',
   reloaded: 'Reloaded: changed on disk.',
   conflict: (copy: string) => `Changed on disk too. That version is in ${copy}.`,
+  copied: (n: number) => `Copied ${characters(n)}.`,
+  cut: (n: number) => `Cut ${characters(n)}.`,
+  nothingSelected: 'Nothing selected.',
+  copyFailed: (why: string) => `${GLYPH.problem} Couldn't copy: ${why}`,
+  // A cut takes the text out at once; if the copy then fails, it's one ctrl+z away.
+  cutFailed: (why: string) => `${GLYPH.problem} Not copied. ctrl+z puts the text back · ${why}`,
 } as const
+
+function characters(n: number) {
+  return n === 1 ? '1 character' : `${n} characters`
+}
 
 type Tone = 'hint' | 'note' | 'problem'
 type Status = { text: string; tone: Tone }
@@ -52,9 +69,11 @@ const isPassing = (event: KeeperEvent) => event.kind === 'saved' || event.kind =
 const BINDINGS = [...KEY_BINDINGS, ...defaultTextareaKeyBindings]
 const EDITS = new Set(['backspace', 'delete', 'newline', 'submit', 'undo', 'redo'])
 const isEdit = (action: string) => EDITS.has(action) || action.startsWith('delete-')
+const isKey = (b: KeyBinding, key: KeyEvent) =>
+  b.name === key.name && !!b.ctrl === key.ctrl && !!b.meta === key.meta && !!b.shift === key.shift && !!b.super === !!key.super
 const isMove = (key: KeyEvent) => {
   if (key.name === 'pageup' || key.name === 'pagedown') return true
-  const bound = BINDINGS.find(b => b.name === key.name && !!b.ctrl === key.ctrl && !!b.meta === key.meta && !!b.shift === key.shift)
+  const bound = BINDINGS.find(b => isKey(b, key))
   return bound !== undefined && !isEdit(bound.action)
 }
 
@@ -71,6 +90,7 @@ const altKey = (key: KeyEvent) => {
 }
 
 const graphemes = new Intl.Segmenter()
+const count = (text: string) => [...graphemes.segment(text)].length
 
 // OpenTUI's cursorOffset counts screen cells (a wide character is two, a tab its width), which
 // depend on the terminal; the page keeps the cursor as an index into its text instead.
@@ -104,6 +124,12 @@ export type ScratchProps = {
   cursor: number
   // Why the page is read-only (STATUS.readOnly*), when another window holds it.
   readOnly?: string
+  // No page was opened here before: the hint mentions Shift+drag.
+  firstRun?: boolean
+  // Puts text on the clipboard (clipboard.ts); undefined when it did, else why not.
+  copy: Copy
+  // The undo history's clock, for tests.
+  now?: () => number
   // The page, once the textarea is there, and where the keeper's news goes.
   onReady?: (editor: Editor, show: (event: KeeperEvent) => void) => void
   // The text changed.
@@ -113,8 +139,17 @@ export type ScratchProps = {
   onQuit: (force: boolean) => string | undefined
 }
 
-export function Scratch({ initial, cursor, readOnly, onReady, onChange, onQuit }: ScratchProps) {
+export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onReady, onChange, onQuit }: ScratchProps) {
   const area = useRef<TextareaRenderable>(null)
+  const history = useRef(createHistory(initial, cursor, now)).current
+  // Hands the text as it is now to the history. The textarea reports changes late, several keys'
+  // worth at once, so the page reads the text itself straight after each key and paste, and before
+  // anything that changes the text or reads the history. Reading it again changes nothing.
+  const record = (alone = false) => {
+    const a = area.current
+
+    if (a) history.change(a.plainText, cursorIndex(a), alone)
+  }
   const [help, setHelp] = useState(false)
   // Read by the key handler: two keys in one read both arrive before React draws the first's change.
   const helpShown = useRef(false)
@@ -122,11 +157,43 @@ export function Scratch({ initial, cursor, readOnly, onReady, onChange, onQuit }
     helpShown.current = on
     setHelp(on)
   }
-  const resting: Status = readOnly ? { text: readOnly, tone: 'note' } : { text: STATUS.hint, tone: 'hint' }
+  const resting: Status = readOnly ? { text: readOnly, tone: 'note' } : { text: firstRun ? STATUS.hintFirst : STATUS.hint, tone: 'hint' }
   const [status, setStatus] = useState<Status>(resting)
   // A ctrl+q that couldn't save arms the next one to quit without saving; any other key disarms it.
   const quitArmed = useRef(false)
   const passing = useRef<ReturnType<typeof setTimeout>>(undefined)
+  // Shows news on the status line; a passing one gives way to the hint after a moment.
+  const say = (next: Status, passes: boolean) => {
+    clearTimeout(passing.current)
+    setStatus(next)
+    if (passes) passing.current = setTimeout(() => setStatus(resting), MS.saved)
+  }
+
+  // Puts back what an undo or redo gave. setText reports the change, which reaches the keeper.
+  const restore = (r: Restore | undefined) => {
+    const a = area.current
+    if (!a || !r) return
+    a.setText(r.text)
+    placeCursor(a, r.cursor)
+  }
+
+  // ctrl+c and ctrl+x. A cut takes the text out at once, as one undo step, and says so once the
+  // copy is done. A read-only page copies on ctrl+x too, and keeps the text.
+  const copySelection = (cut: boolean) => {
+    const a = area.current
+    const text = a?.hasSelection() ? a.getSelectedText() : ''
+    if (!a || text === '') return say({ text: STATUS.nothingSelected, tone: 'note' }, true)
+    const cutting = cut && !readOnly
+    if (cutting) {
+      record()
+      a.deleteSelection()
+      record(true)
+    }
+    void copy(text).then(why => {
+      if (why === undefined) say({ text: cutting ? STATUS.cut(count(text)) : STATUS.copied(count(text)), tone: 'note' }, true)
+      else say({ text: cutting ? STATUS.cutFailed(why) : STATUS.copyFailed(why), tone: 'problem' }, false)
+    })
+  }
 
   // Where the cursor was left, once the text is in.
   useEffect(() => {
@@ -142,17 +209,18 @@ export function Scratch({ initial, cursor, readOnly, onReady, onChange, onQuit }
         text: () => a.plainText,
         cursor: () => cursorIndex(a),
         replace: text => {
+          record()
           const at = keepLine(a.plainText, cursorIndex(a), text)
           a.setText(text)
           placeCursor(a, at)
+          // Another editor's version is a step of its own: ctrl+z goes back to ours.
+          history.change(text, at, true)
         },
       },
       event => {
         // News replaces the ask on the status line, so the ask's ctrl+q no longer quits unsaved.
         quitArmed.current = false
-        clearTimeout(passing.current)
-        setStatus(statusOf(event))
-        if (isPassing(event)) passing.current = setTimeout(() => setStatus(resting), MS.saved)
+        say(statusOf(event), isPassing(event))
       },
     )
     return () => clearTimeout(passing.current)
@@ -176,6 +244,17 @@ export function Scratch({ initial, cursor, readOnly, onReady, onChange, onQuit }
       key.stopPropagation()
       return showHelp(!helpShown.current)
     }
+    // OpenTUI's own undo keys do nothing: the page's history is the only one.
+    if (NATIVE_UNDO.some(b => isKey(b, key))) return key.stopPropagation()
+    if (key.ctrl && !key.meta && !key.shift && ['z', 'y', 'c', 'x'].includes(key.name)) {
+      key.stopPropagation()
+      if (key.name === 'c' || key.name === 'x') return copySelection(key.name === 'x')
+      if (readOnly) return
+      // The typing not yet read is part of what ctrl+z takes back.
+      record()
+      restore(key.name === 'z' ? history.undo() : history.redo())
+      return
+    }
     const alt = altKey(key)
     if (alt) {
       key.stopPropagation()
@@ -192,16 +271,30 @@ export function Scratch({ initial, cursor, readOnly, onReady, onChange, onQuit }
         visible={!help}
         initialValue={initial}
         wrapMode='word'
-        // A selection is the text between its two ends, as in an editor; OpenTUI's default also
-        // takes the character under the far end, as a terminal's mouse selection does.
+        // A selection made with the keys is the text between its two ends, as in an editor. One
+        // made with the mouse takes the cell under the pointer too, as a terminal's does: OpenTUI
+        // reads the occupancy when the selection is read, so it stays `cell` from a mouse press
+        // until the next key that reaches the textarea.
         selectionOccupancy='boundary'
+        onMouseDown={() => {
+          if (area.current) area.current.selectionOccupancy = 'cell'
+        }}
         keyBindings={KEY_BINDINGS}
-        onContentChange={() => onChange?.()}
+        onContentChange={() => {
+          record()
+          onChange?.()
+        }}
         onKeyDown={(key: KeyEvent) => {
-          if (readOnly && !isMove(key)) key.preventDefault()
+          if (area.current) area.current.selectionOccupancy = 'boundary'
+          if (readOnly && !isMove(key)) return key.preventDefault()
+          // After the textarea has handled the key.
+          queueMicrotask(() => record())
         }}
         onPaste={(event: PasteEvent) => {
-          if (readOnly) event.preventDefault()
+          if (readOnly) return event.preventDefault()
+          // A paste is a step of its own: the typing before it closes first.
+          record()
+          queueMicrotask(() => record(true))
         }}
         // Its height is the window's, not its text's: a long page would push the status line off.
         style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: 0 }}

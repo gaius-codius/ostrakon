@@ -547,7 +547,7 @@ Counting `ctrl+x s` as two keystrokes.
 
 A free-form page in the terminal for thinking in plain text. Any line or selection can be sent to ostrakon as a note. The page belongs to the scratchpad. Only what you send becomes a note.
 
-**Built so far:** opening, editing and quitting the page (§14.2, §14.3, the moves in §14.8, §14.9), autosave and saving on signals (§14.4), the lock and edits from outside (§14.5). Undo, copy and send are designed here and not built yet (#157).
+**Built so far:** opening, editing and quitting the page (§14.2, §14.3, the moves in §14.8, §14.9), autosave and saving on signals (§14.4), the lock and edits from outside (§14.5), copying (§14.7) and undo (§14.8). Send is designed here and not built yet (#157).
 
 ### 14.1 Jobs
 
@@ -615,11 +615,12 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 - `ctrl+c` with a selection copies it two ways:
   - **OSC 52:** an escape sequence that asks the terminal to set the clipboard. It works over ssh, but a multiplexer may drop it.
   - **`wl-copy`** when `WAYLAND_DISPLAY` is set, plus `wl-copy -p` for the primary selection. On macOS, `pbcopy`. On X11, `xclip -selection clipboard`.
-- **Rule for every helper the app runs:** spawn it async, with stdout and stderr ignored, and kill it after 2 s. Never `spawnSync`, and never wait on its pipes. `wl-copy` leaves a child that holds inherited pipes open, and waiting on them froze the spike.
-- `ctrl+c` with no selection does nothing, and the status line says "nothing selected". It never quits.
-- `ctrl+x` cuts: it copies, then deletes the selection.
+- **Rule for every helper the app runs:** spawn it async, with stdout and stderr ignored, and kill it after 2 s. Never `spawnSync`, and never wait on its pipes. `wl-copy` leaves a child that holds inherited pipes open, and waiting on them froze the spike. The rule lives in `scratch/helper.ts` (`runHelper`), which sending will use too.
+- **The result** is the clipboard tool's: `Copied 19 characters.` (counted as you see them, so an emoji is one), or `⚠ Couldn't copy: <why>` in the error tone (`wl-copy didn't finish in 2 s`, `wl-copy exited 1`). The primary selection doesn't change it. A tool that isn't installed counts as copied when OSC 52 went out; with neither, the copy fails and says so. Code: `scratch/clipboard.ts`.
+- `ctrl+c` with no selection does nothing, and the status line says `Nothing selected.` It never quits.
+- `ctrl+x` cuts: it copies, then deletes the selection, as one undo step. The text goes at once; if the copy then fails, the status line says `⚠ Not copied. ctrl+z puts the text back · <why>`. A read-only page copies on `ctrl+x` and keeps the text.
 - Paste comes from the terminal: its paste key sends bracketed paste, and the app takes multi-line text as typed. The app has no paste key of its own in v1.
-- Holding Shift while dragging hands the mouse back to the terminal in most terminals. The status line hint mentions it once, on first run.
+- Holding Shift while dragging hands the mouse back to the terminal in most terminals. On the first run (no cursor kept in `.scratch.state.json` yet) the hint ends with `shift+drag selects for the terminal`, last so a narrow window cuts it rather than `ctrl+q`. The key help lists it every time.
 
 ### 14.8 Keys
 
@@ -639,7 +640,8 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
 | `ctrl+q` | Save and quit |
 | `ctrl+g` | Show the key help in the page's place; any key brings the page back |
 
-- **Selection** is the text between its two ends, as in an editor (OpenTUI's `selectionOccupancy: boundary`). OpenTUI's default also takes the character under the far end, as a terminal's mouse selection does, so a word selected with `ctrl+shift+→` came with the next word's first letter.
+- **Selection** with the keys is the text between its two ends, as in an editor (OpenTUI's `selectionOccupancy: boundary`). OpenTUI's default also takes the character under the far end, so a word selected with `ctrl+shift+→` came with the next word's first letter.
+- **A mouse drag** takes the cell under the pointer too, as a terminal's selection does: dragging from the `a` to the second `a` of `alpha` selects `alpha`. OpenTUI reads the occupancy when the selection is read, not when it's made, so the page switches to `cell` on a mouse press and back to `boundary` on the next key that reaches the textarea (`ctrl+c` and `ctrl+x` don't).
 - **Which terminals send which keys:** `ctrl+shift+<letter>` and `alt+shift+<letter>` reach the app only through the kitty keyboard protocol, which OpenTUI turns on where the terminal has it (kitty, Ghostty, foot, WezTerm, Alacritty). Elsewhere (tmux, most others) they arrive as `ctrl+<letter>` and an `alt`+arrow, so selecting uses Shift with the arrows, `ctrl+home` and `ctrl+end`.
 - **`alt+<` and `alt+>`** arrive without that protocol as ESC then the key, which OpenTUI's parser leaves unnamed; through it, on a US layout, as `alt+shift+,` and `alt+shift+.` with the typed character beside them. The page hands either form to the textarea again as the named keys, so the bindings still decide what they do.
 - **Undo** groups steps: one step per word, and a new step after a pause of 1 s or a cursor jump. A paste is one step. OpenTUI's native history can't group steps (it has only `undo()`, `redo()` and `clearHistory()`), so the app keeps its own history:
@@ -647,12 +649,14 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
   - The diffs are fed from `onContentChange`. A change whose text equals the history's current text is ignored, because `setText` reports its own change afterwards. Without that check, every undo cleared the redo stack.
   - `ctrl+z` / `ctrl+y` are handled by the app. OpenTUI's own undo keys (`ctrl+-`, `super+z`) are unbound, so the two histories can never disagree.
   - Don't feed `onCursorChange` into the history: it fires on every typed character, so each character became its own step.
-  - Prototyped and tested against a real textarea (2026-11-14): words, pauses, backspaces and paste each undo as one step, and redo works. 500 steps on a 400 KB page used ~15 MB of heap.
+  - `onContentChange` arrives late: keys that come in one read are all handled before it fires once per key, with the text as it is by then. So the page reads the text itself straight after each key (a microtask after the textarea's key handler) and paste, and again before an undo, a cut or another editor's version. Reading the same text twice changes nothing.
+  - Typing that turns into deleting starts a new step, so a run of backspaces after a word undoes apart from it. A cut and another editor's version (§14.5) are each a step of their own: `ctrl+z` after a reload goes back to the text from before it.
+  - Code: `scratch/history.ts`. Prototyped against a real textarea (2026-11-14): 500 steps on a 400 KB page used ~15 MB of heap.
 
 ### 14.9 Look
 
 - Uses the pane's tokens from `plugin/src/ui/look.ts` (colours, glyphs, the shard). The terminal's own background, with no fill.
-- Layout: the page fills the window. One status line at the bottom shows the last result (sent, copied, saved, error) or the key hint, and the project a send would go to. Built so far: the hint (`✎ scratch · ctrl+g keys · ctrl+q quit`, dim), `⚠ Couldn't save: <why>` in the terminal's red while saves fail, `Saved.` once one works again, the read-only and reload lines of §14.5, and `Changed on disk too. That version is in <copy>.` `Saved.` and the reload line give way to the hint after 3 s; the others stay until the next news.
+- Layout: the page fills the window. One status line at the bottom shows the last result (sent, copied, saved, error) or the key hint, and the project a send would go to. Built so far: the hint (`✎ scratch · ctrl+g keys · ctrl+q quit`, dim), `⚠ Couldn't save: <why>` in the terminal's red while saves fail, `Saved.` once one works again, the read-only and reload lines of §14.5, `Changed on disk too. That version is in <copy>.`, and the copy lines of §14.7. `Saved.`, the reload line, `Copied …`, `Cut …` and `Nothing selected.` give way to the hint after 3 s; the others stay until the next news.
 - The key help takes the page's place rather than drawing over it: a box with no fill shows what's under it, and the page keeps the terminal's own background.
 - Soft wrap at word boundaries (`wrapMode: word`). Wrapping is visual only; the file keeps its lines.
 - Copy rules from CONTRIBUTING apply: short and literal. For example "Saved to cc.", "Copied 19 characters.", "Read-only: open in another window."
@@ -676,5 +680,5 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
 
 - Unit tests with OpenTUI's test renderer (`@opentui/react/test-utils`): typing, newline on Enter, wrap, undo grouping, selection, send (`jot()` with fake deps), copy (with a fake `wl-copy` that leaves a child holding stdout open, the case that froze the spike), and read-only when locked.
 - Save tests (`scratch/keeper.test.ts`, `scratch/lock.test.ts`): autosave timing, a failing save and its retries, reload and the conflict copy on an outside edit, read-only, and stale-lock takeover.
-- A real-terminal check, `tools/screens/scratch.sh` (its own tmux server, page folder and `HOME`): open, type, the key help, quit; autosave while open, a second window opening read-only, an outside edit reloading, SIGTERM, SIGHUP, SIGINT and SIGQUIT each saving and restoring the terminal, and closing the window saving. Then it checks that the terminal is restored (tmux's `alternate_on`, `mouse_any_flag` and `cursor_flag` are `0 0 1`), that the page is saved as typed, and that a second open puts the cursor where it was left. It prints how long the page took to appear. Send and copy join it as they're built.
+- A real-terminal check, `tools/screens/scratch.sh` (its own tmux server, page folder and `HOME`): open, type, the key help, quit; autosave while open, a second window opening read-only, an outside edit reloading, SIGTERM, SIGHUP, SIGINT and SIGQUIT each saving and restoring the terminal, closing the window saving, undo by word, and copy and cut through a fake `wl-copy` that leaves a child holding its stdout. Then it checks that the terminal is restored (tmux's `alternate_on`, `mouse_any_flag` and `cursor_flag` are `0 0 1`), that the page is saved as typed, and that a second open puts the cursor where it was left. It prints how long the page took to appear. Send joins it once it's built.
 - Never touch the user's real clipboard, notes or hub in tests.

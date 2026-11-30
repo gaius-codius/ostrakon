@@ -1,7 +1,7 @@
 // The scratch page's keys (SPEC §14.8), as the textarea's bindings over OpenTUI's defaults. None
 // uses super, which Hyprland takes for itself. alt reaches OpenTUI as `meta`.
 
-import type { KeyBinding } from '@opentui/core'
+import { defaultTextareaKeyBindings, type KeyBinding } from '@opentui/core'
 
 export const KEY_BINDINGS: KeyBinding[] = [
   // A new line, never submit.
@@ -43,10 +43,16 @@ export const KEY_BINDINGS: KeyBinding[] = [
 // they do.
 export const LEGACY_ALT: Record<string, string> = { '\x1b<': '<', '\x1b>': '>' }
 
+// OpenTUI's own undo and redo keys (ctrl+-, ctrl+., super+z): the page keeps its own history
+// (history.ts) on ctrl+z and ctrl+y, and drops these, so two histories never disagree.
+export const NATIVE_UNDO = defaultTextareaKeyBindings.filter(b => b.action === 'undo' || b.action === 'redo')
+
 // The key help (ctrl+g), in the order a person reaches for them.
 export const KEY_HELP: [string, string][] = [
   ['ctrl+q', 'save and quit'],
   ['ctrl+g', 'these keys'],
+  ['ctrl+z / ctrl+y', 'undo / redo'],
+  ['ctrl+c / ctrl+x', 'copy / cut'],
   ['ctrl+a / ctrl+e', 'start / end of line'],
   ['alt+a / alt+e', 'start / end of row'],
   ['ctrl+← / ctrl+→', 'word back / forward'],
@@ -54,4 +60,5 @@ export const KEY_HELP: [string, string][] = [
   ['ctrl+home / end', 'top / bottom'],
   ['alt+< / alt+>', 'top / bottom'],
   ['shift + a move', 'select'],
+  ['shift + drag', 'select for the terminal'],
 ]

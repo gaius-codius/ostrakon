@@ -1,10 +1,15 @@
 // The scratch page in OpenTUI's test renderer: typing, Enter, the moves, selection, the key help
-// and ctrl+q (SPEC §14.8).
+// ctrl+q, undo, and copy and cut (SPEC §14.7, §14.8).
 import { afterEach, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { RGBA, type TextareaRenderable } from '@opentui/core'
 import { testRender } from '@opentui/react/test-utils'
 
 import { keepLine, Scratch, STATUS } from './app.tsx'
+import { type Copy, createCopy } from './clipboard.ts'
+import { cleanUp, fakeTool, hanging, lingering, pids } from './fake-tools.ts'
+import { PAUSE_MS } from './history.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
 
 type Setup = Awaited<ReturnType<typeof testRender>>
@@ -12,6 +17,7 @@ let setup: Setup | undefined
 afterEach(async () => {
   await setup?.dispose()
   setup = undefined
+  cleanUp()
 })
 
 type Open = {
@@ -19,16 +25,29 @@ type Open = {
   width?: number
   kitty?: boolean
   readOnly?: string
+  firstRun?: boolean
+  // Puts text on the clipboard; by default it notes what it was given and says it worked.
+  copy?: Copy
+  now?: () => number
   // What ctrl+q does with the page; returns why it couldn't save, or undefined.
   onQuit?: (page: Editor, force: boolean) => string | undefined
 }
-const open = async (initial = '', { cursor = 0, width = 40, kitty = false, readOnly, onQuit = () => undefined }: Open = {}) => {
-  const ready: { page?: Editor; show?: (event: KeeperEvent) => void; changes: number } = { changes: 0 }
+const open = async (initial = '', { cursor = 0, width = 40, kitty = false, readOnly, firstRun, copy, now, onQuit = () => undefined }: Open = {}) => {
+  const ready: { page?: Editor; show?: (event: KeeperEvent) => void; changes: number; copied: string[] } = { changes: 0, copied: [] }
   setup = await testRender(
     <Scratch
       initial={initial}
       cursor={cursor}
       readOnly={readOnly}
+      firstRun={firstRun}
+      now={now}
+      copy={
+        copy ??
+        (async text => {
+          ready.copied.push(text)
+          return undefined
+        })
+      }
       onReady={(page, show) => {
         ready.page = page
         ready.show = show
@@ -42,6 +61,9 @@ const open = async (initial = '', { cursor = 0, width = 40, kitty = false, readO
       width,
       height: 10,
       kittyKeyboard: kitty,
+      // As run.tsx sets it up: ctrl+c is the page's copy, and the mouse selects.
+      exitOnCtrlC: false,
+      useMouse: true,
     },
   )
   // testRender turns React's act() checks on; keys arrive outside act(), so each would warn.
@@ -261,7 +283,7 @@ test('a key that arrives with ctrl+g in one read closes the help and types nothi
 })
 
 test('in a short window the help is cut, and the status line stays', async () => {
-  setup = await testRender(<Scratch initial='page' cursor={0} onQuit={() => undefined} />, { width: 60, height: 5 })
+  setup = await testRender(<Scratch initial='page' cursor={0} copy={async () => undefined} onQuit={() => undefined} />, { width: 60, height: 5 })
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false
   await setup.renderOnce()
   setup.mockInput.pressKey('g', { ctrl: true })
@@ -423,3 +445,220 @@ test('keepLine: the same line and column, the column cut to the line, else the e
   expect(keepLine('a\nb\nc', 4, 'only')).toBe(4)
   expect(keepLine('', 0, 'new')).toBe(0)
 })
+
+// The status line, the window's last row. Typing below leaves a millisecond between keys, as a
+// person does: the page reads the text after each key, and keys sent in one go are one change.
+const statusLine = (t: Setup) => t.captureCharFrame().split('\n').at(-2) ?? ''
+
+test('ctrl+z takes back a word at a time; ctrl+y puts them back with the cursor at the end', async () => {
+  const { t, keys, area, ready } = await open()
+  await keys.typeText('call the plumber', 1)
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('call the ')
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('call ')
+  keys.pressKey('y', { ctrl: true })
+  keys.pressKey('y', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('call the plumber')
+  expect(ready.page?.cursor()).toBe(16)
+  // The cursor is really there: typing goes on at the end.
+  await keys.typeText('!', 1)
+  await settle(t)
+  expect(area().plainText).toBe('call the plumber!')
+})
+
+test('a pause of a second in the middle of a word splits it in two steps', async () => {
+  let clock = 0
+  const { t, keys, area } = await open('', { now: () => clock })
+  await keys.typeText('plum', 1)
+  clock += PAUSE_MS
+  await keys.typeText('ber', 1)
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('plum')
+})
+
+test('a run of backspaces undoes as one step, and so does a multi-line paste', async () => {
+  const { t, keys, area } = await open('plumber', { cursor: 7 })
+  keys.pressBackspace()
+  keys.pressBackspace()
+  keys.pressBackspace()
+  await settle(t)
+  expect(area().plainText).toBe('plum')
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('plumber')
+  await keys.typeText(' list', 1)
+  await keys.pasteBracketedText('\none\ntwo')
+  await settle(t)
+  expect(area().plainText).toBe('plumber list\none\ntwo')
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('plumber list')
+})
+
+test('typing after an undo clears redo', async () => {
+  const { t, keys, area } = await open()
+  await keys.typeText('one two', 1)
+  keys.pressKey('z', { ctrl: true })
+  await keys.typeText('three', 1)
+  keys.pressKey('y', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('one three')
+})
+
+test("an undo reaches the keeper, and OpenTUI's own undo keys do nothing", async () => {
+  // super+z reaches the page only through the kitty protocol.
+  const { t, keys, area, ready } = await open('', { kitty: true })
+  await keys.typeText('one two', 1)
+  await settle(t)
+  const before = ready.changes
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(ready.changes).toBeGreaterThan(before)
+  keys.pressKey('-', { ctrl: true })
+  keys.pressKey('.', { ctrl: true })
+  keys.pressKey('z', { super: true })
+  await settle(t)
+  expect(area().plainText).toBe('one ')
+})
+
+test("ctrl+z goes back to the page as it was before another editor's version", async () => {
+  const { t, keys, area, ready } = await open()
+  await keys.typeText('ours', 1)
+  ready.page?.replace('theirs')
+  await settle(t)
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('ours')
+})
+
+test('read-only: ctrl+z and ctrl+y change nothing, and ctrl+x copies without cutting', async () => {
+  const { t, keys, area, ready } = await open('one two', { width: 60, readOnly: STATUS.readOnlyHere })
+  keys.pressKey('z', { ctrl: true })
+  keys.pressKey('y', { ctrl: true })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('one two')
+  expect(ready.copied).toEqual(['one '])
+})
+
+test('ctrl+c copies the selection and says how much', async () => {
+  const { t, keys, area, ready } = await open('alpha beta', { width: 60 })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('c', { ctrl: true })
+  await settle(t)
+  expect(ready.copied).toEqual(['alpha '])
+  expect(area().plainText).toBe('alpha beta')
+  expect(statusLine(t)).toStartWith(STATUS.copied(6))
+})
+
+test('ctrl+c with nothing selected says so, and never quits', async () => {
+  const quits: boolean[] = []
+  const { t, keys, ready } = await open('alpha', { onQuit: (_, force) => void quits.push(force) })
+  keys.pressKey('c', { ctrl: true })
+  await settle(t)
+  expect(ready.copied).toEqual([])
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.nothingSelected)
+})
+
+test('ctrl+x cuts the selection, and one ctrl+z puts it back', async () => {
+  const { t, keys, area, ready } = await open('', { width: 60 })
+  await keys.typeText('keep cut this', 1)
+  keys.pressArrow('left', { ctrl: true, shift: true })
+  keys.pressArrow('left', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  expect(ready.copied).toEqual(['cut this'])
+  expect(area().plainText).toBe('keep ')
+  expect(statusLine(t)).toStartWith(STATUS.cut(8))
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('keep cut this')
+  // The typing before the cut is a step apart.
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('keep cut ')
+})
+
+test('a copy that fails says why in the error tone; a cut that fails says ctrl+z puts the text back', async () => {
+  const { t, keys, area } = await open('alpha beta', { width: 80, copy: async () => 'wl-copy exited 1' })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('c', { ctrl: true })
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.copyFailed('wl-copy exited 1'))
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('beta')
+  expect(statusLine(t)).toStartWith(STATUS.cutFailed('wl-copy exited 1'))
+})
+
+test('a mouse drag takes the cell under the pointer; a selection with the keys stops at its end', async () => {
+  const { t, keys, area } = await open('alpha beta', { width: 60 })
+  await t.mockMouse.drag(0, 0, 4, 0)
+  await settle(t)
+  expect(area().getSelectedText()).toBe('alpha')
+  keys.pressKey('c', { ctrl: true })
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe(' beta')
+  keys.pressKey('a', { ctrl: true })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  await settle(t)
+  expect(area().getSelectedText()).toBe(' beta')
+})
+
+test('the first run hints that Shift+drag selects for the terminal; the key help lists it', async () => {
+  const { t, keys } = await open('', { width: 100, firstRun: true })
+  expect(statusLine(t)).toStartWith(STATUS.hintFirst)
+  keys.pressKey('g', { ctrl: true })
+  await settle(t)
+  expect(t.captureCharFrame()).toContain('select for the terminal')
+})
+
+// The page's real copy, with only a fake wl-copy to reach.
+// Draws until the status line starts with `text`, for up to `ms`.
+const statusBecomes = async (t: Setup, text: string, ms: number) => {
+  const end = performance.now() + ms
+  while (!statusLine(t).startsWith(text)) {
+    if (performance.now() > end) throw new Error(`status line still: ${statusLine(t)}`)
+    await settle(t)
+  }
+}
+
+const fakeWayland = (dir: string) => createCopy({ env: { PATH: dir, WAYLAND_DISPLAY: 'wayland-test' }, platform: 'linux', osc: () => false })
+
+test('a wl-copy that leaves a child holding stdout open: the page keeps taking keys, and the status line says it copied', async () => {
+  const dir = fakeTool('wl-copy', lingering)
+  const { t, keys, area } = await open('alpha beta', { width: 60, copy: fakeWayland(dir) })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('c', { ctrl: true })
+  // Typing over the selection, while the copy runs.
+  await keys.typeText('A ', 1)
+  await settle(t)
+  expect(area().plainText).toBe('A beta')
+  await statusBecomes(t, STATUS.copied(6), 1000)
+  expect(readFileSync(join(dir, 'got'), 'utf8')).toBe('alpha ')
+  pids.push(Number(readFileSync(join(dir, 'child'), 'utf8')))
+})
+
+test('a wl-copy that never exits is killed after 2 s, and the status line says the copy failed', async () => {
+  const dir = fakeTool('wl-copy', hanging)
+  const { t, keys, area } = await open('alpha beta', { width: 80, copy: fakeWayland(dir) })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('c', { ctrl: true })
+  // Typing over the selection, while the copy runs.
+  await keys.typeText('A ', 1)
+  await settle(t)
+  expect(area().plainText).toBe('A beta')
+  await statusBecomes(t, STATUS.copyFailed("wl-copy didn't finish in 2 s"), 3000)
+  const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'))
+  pids.push(pid)
+  await Bun.sleep(50)
+  expect(() => process.kill(pid, 0)).toThrow()
+}, 5000)
