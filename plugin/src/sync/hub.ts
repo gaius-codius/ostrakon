@@ -1,7 +1,7 @@
 // The hub adapter (SPEC §9.4): HTTP to the Tailscale service in server/hub.ts.
 
 import type { Note } from '../../types'
-import type { SyncAdapter } from './core'
+import type { Rejected, SyncAdapter } from './core'
 import { SyncRefused, checked } from './core'
 
 export type Fetch = (
@@ -30,6 +30,16 @@ export const hubAdapter = (fetch: Fetch, hubUrl: string, token: string): SyncAda
 
   const notesOf = (value: unknown) => (Array.isArray(value) ? value.map(checked).filter((note): note is Note => note !== undefined) : [])
 
+  // The notes the hub took a push without (SPEC §9.2, its size cap); an entry it can't pin to a
+  // note is left out, since only a note can be held back.
+  const rejectedOf = (value: unknown): Rejected[] =>
+    Array.isArray(value)
+      ? value.flatMap(entry => {
+          const { id, reason } = (entry ?? {}) as { id?: unknown; reason?: unknown }
+          return typeof id === 'string' ? [{ id, reason: typeof reason === 'string' ? reason : 'no reason given' }] : []
+        })
+      : []
+
   return {
     name: 'hub',
     pull: async (cursor, waitS) => {
@@ -37,8 +47,8 @@ export const hubAdapter = (fetch: Fetch, hubUrl: string, token: string): SyncAda
       return { notes: notesOf(body.notes), cursor: String(body.cursor ?? cursor ?? '0'), ...(typeof body.hub === 'string' ? { hub: body.hub } : {}) }
     },
     push: async notes => {
-      const body = (await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes }) })) as { notes?: unknown; hub?: unknown }
-      return { notes: notesOf(body.notes), ...(typeof body.hub === 'string' ? { hub: body.hub } : {}) }
+      const body = (await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes }) })) as { notes?: unknown; hub?: unknown; rejected?: unknown }
+      return { notes: notesOf(body.notes), rejected: rejectedOf(body.rejected), ...(typeof body.hub === 'string' ? { hub: body.hub } : {}) }
     },
   }
 }

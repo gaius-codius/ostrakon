@@ -459,6 +459,7 @@ A machine that stays on, with Bun installed, systemd (for the unit in `server/`)
 ### 9.4 Mod side
 - Options `hubUrl` and `hubToken`; the folder adapter's is `mirrorDir` (§7.2).
 - The hub adapter uses `$.http.fetch` with a long-poll `pull`. When the hub is unreachable the mod keeps working locally and the footer shows `hub offline · N queued` (or `hub refused the token · N queued`). While sync works the footer says nothing.
+- **A refused note:** when a push's answer lists a note in `rejected` (§9.2, the size cap), the note stays queued and the footer shows `hub refused: <reason> · N queued`; the rest of the batch syncs, so the hub still counts as reachable. That revision isn't sent again. It goes again when it changes here, or when a pull brings the hub's copy of it (another machine trimmed it, the hub restarted). What was refused is kept per session, so a new session sends it once more.
 - **Hub runs:** every response names the hub's run (a random id per start). A client that sees it change drops its cursor and what it knew the hub held and does a full pull, so a restored or wiped hub gets every note back from the machines that have them.
 - **Several sessions on one machine** each run the loop. Pushes and absorbs are idempotent (merge, per-note locks); the cost is N long polls and repeated identical pushes.
 
