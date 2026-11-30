@@ -1,13 +1,14 @@
 // Keeps the page on disk (SPEC §14.4, §14.5): saves 500 ms after the last change (and at least once
 // a second while typing goes on), retries a failed save every 5 s, and polls the file every 2 s for
 // edits made in another editor. Neither side of a clash is ever lost: before any write the disk is
-// checked, and another editor's version is copied aside before ours goes over it. Every read it
-// acts on is checked whole (`readPageSteady`): a page an editor is writing in place as we read it
-// is read again, never copied aside or reloaded half-written.
+// checked, and another editor's version is copied aside before ours goes over it. Each read on a
+// poll or a save is checked (`readPageSteady`): a page that changes while we read it is read again.
+// A conflict copy is a hard link to their file, so an editor still writing in place finishes into it.
 
 import {
   forDisk,
   forEditor,
+  detachConflictCopy,
   linkConflictCopy,
   readPageIfThere,
   readPageSteady,
@@ -130,6 +131,8 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
     const text = editor.text()
     try {
       let copy: string | undefined
+      // A conflict copy made in this save as a hard link to the page's file.
+      let linked: string | undefined
       const current = statPage(dir)
       // Before writing over the page, its content is read whatever its stamp says: a sync tool can
       // put back an older mtime.
@@ -147,7 +150,8 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
           // Linked rather than copied where the filesystem allows: an editor still writing the
           // page in place finishes into the copy, not into a file nothing names once ours is in.
           const at = now()
-          copy = linkConflictCopy(dir, at) ?? writeConflictCopy(dir, read.page, at)
+          linked = linkConflictCopy(dir, at)
+          copy = linked ?? writeConflictCopy(dir, read.page, at)
           unsaid = copy
           // Theirs is safe in the copy: a retry after a failed write below doesn't copy it again.
           raw = read.page
@@ -157,15 +161,30 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
       }
       if (text !== base) {
         const page = forDisk(text, raw)
-        writePage(dir, page)
+        try {
+          writePage(dir, page)
+        } catch (e) {
+          // The linked copy still shares the page's file, so their next save in place would
+          // change it too: it gets a file of its own before the retry.
+          if (linked !== undefined) {
+            try {
+              detachConflictCopy(dir, linked)
+            } catch {
+              // Theirs is still whole in the page and the copy; only the next save in place
+              // would reach both.
+            }
+          }
+          throw e
+        }
         const written = statPage(dir)
+        // Ours is on disk now, whatever the read-back finds: a retry after a read-back that
+        // throws compares the disk with ours, so another editor's version is still copied aside.
+        raw = page
+        stamp = undefined
         if (readPageSteady(dir)?.page !== page) {
-          raw = page
-          stamp = undefined
           if (again) return save(false)
           throw new Error('the page kept changing on disk while saving')
         }
-        raw = page
         base = text
         stamp = written
         try {

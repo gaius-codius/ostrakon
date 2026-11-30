@@ -396,8 +396,10 @@ test('a page that changes while the save reads it is read again, and the copy is
   const real = page.readPageSteady
   // Their second part lands during the save's first read, once.
   let pending = true
+  const attempts: number[] = []
   const spy = spyOn(page, 'readPageSteady').mockImplementation((d, tries) =>
-    real(d, tries, () => {
+    real(d, tries, attempt => {
+      attempts.push(attempt)
       if (pending) appendFileSync(join(dir, PAGE), ', and their second')
       pending = false
     }),
@@ -413,6 +415,65 @@ test('a page that changes while the save reads it is read again, and the copy is
   expect(disk()).toBe('ours!')
   expect(copies()).toHaveLength(1)
   expect(readFileSync(join(dir, copies()[0] ?? ''), 'utf8')).toBe('their first part, and their second')
+  // The save's read was made twice (the second after the stamp moved), then the read-back once.
+  expect(attempts).toEqual([1, 2, 1])
+})
+
+test('a linked copy whose page then fails to write gets a file of its own, so their next save in place leaves it alone', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { type, advance, disk, copies } = setup({ dir })
+  type('!')
+  outsideWrite(dir, 'theirs')
+  const failing = spyOn(page, 'writePage').mockImplementation(() => {
+    throw new Error('ENOSPC: no space left on device')
+  })
+  try {
+    advance(DELAY.save)
+  } finally {
+    failing.mockRestore()
+  }
+  expect(copies()).toHaveLength(1)
+  const copy = join(dir, copies()[0] ?? '')
+  expect(statSync(copy).ino).not.toBe(statSync(join(dir, PAGE)).ino)
+  // Their next save, in place through the page.
+  writeFileSync(join(dir, PAGE), 'theirs, saved again')
+  expect(readFileSync(copy, 'utf8')).toBe('theirs')
+  advance(DELAY.retry)
+  expect(disk()).toBe('ours!')
+})
+
+test('a read-back that keeps changing fails the save, and the retry takes the page as ours, not as a clash', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { type, advance, disk, copies, events } = setup({ dir })
+  type('!')
+  const real = page.readPageSteady
+  const write = page.writePage
+  let written = false
+  let throws = 1
+  const writes = spyOn(page, 'writePage').mockImplementation((d, text) => {
+    write(d, text)
+    written = true
+  })
+  // Only the read-back just after our write keeps changing, once.
+  const reads = spyOn(page, 'readPageSteady').mockImplementation((d, tries, reading) => {
+    if (written && throws-- > 0) {
+      throw new Error('the page kept changing on disk while reading it')
+    }
+    return real(d, tries, reading)
+  })
+  try {
+    advance(DELAY.save)
+    expect(events.at(-1)?.kind).toBe('failed')
+    advance(DELAY.retry)
+  } finally {
+    writes.mockRestore()
+    reads.mockRestore()
+  }
+  expect(disk()).toBe('ours!')
+  expect(copies()).toEqual([])
+  expect(events.at(-1)).toEqual({ kind: 'saved' })
 })
 
 test('a page still changing after every read is neither copied nor written over: the save fails, so quitting asks', () => {

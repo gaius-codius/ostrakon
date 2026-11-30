@@ -205,9 +205,13 @@ test('a page that changes while it is read is read again, with the stamp of what
   const dir = temp()
   writeFileSync(join(dir, PAGE), 'first half')
   // An editor saving in place writes its second part during our first read.
+  const attempts: number[] = []
   const read = readPageSteady(dir, 3, attempt => {
+    attempts.push(attempt)
     if (attempt === 1) appendFileSync(join(dir, PAGE), ', second half')
   })
+  // The first read saw the stamp move under it, so a second was made.
+  expect(attempts).toEqual([1, 2])
   expect(read?.page).toBe('first half, second half')
   expect(read?.stamp).toEqual(statPage(dir))
 })

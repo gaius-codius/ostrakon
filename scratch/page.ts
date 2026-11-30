@@ -18,7 +18,7 @@ import {
   statSync,
   writeSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 export const PAGE = 'scratch.md'
 export const STATE = '.scratch.state.json'
@@ -228,6 +228,23 @@ export const linkConflictCopy = (dir: string, at: Date) => {
     return placeConflictCopy(dir, at, path => linkSync(file, path))
   } catch {
     return undefined
+  }
+}
+
+// Gives a linked conflict copy a file of its own, holding what the shared file holds now: for a
+// copy whose page then couldn't be written, so the other editor's next save in place no longer
+// changes the copy too. `copy` is what linkConflictCopy returned.
+export const detachConflictCopy = (dir: string, copy: string) => {
+  const path = isAbsolute(copy) ? copy : join(dir, copy)
+  const home = dirname(path)
+  const tmp = join(home, `.scratch.conflict.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`)
+  try {
+    writeDurably(tmp, readFileSync(path, 'utf8'), 0o600, 'wx')
+    renameSync(tmp, path)
+    syncFolder(home)
+  } catch (e) {
+    rmSync(tmp, { force: true })
+    throw e
   }
 }
 
