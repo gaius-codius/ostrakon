@@ -2,7 +2,7 @@
 // The page reaches the keeper (keeper.ts) through `onReady` and `onChange`; ctrl+q asks `onQuit` to
 // save and quit; ctrl+g shows the keys in the page's place.
 
-import { KeyEvent, type PasteEvent, RGBA, type TextareaRenderable, TextAttributes } from '@opentui/core'
+import { defaultTextareaKeyBindings, KeyEvent, type PasteEvent, RGBA, type TextareaRenderable, TextAttributes } from '@opentui/core'
 import { useKeyboard } from '@opentui/react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -46,11 +46,17 @@ const statusOf = (event: KeeperEvent): Status => {
 // These give way to the hint after a moment; a problem or a conflict copy stays until the next news.
 const isPassing = (event: KeeperEvent) => event.kind === 'saved' || event.kind === 'reloaded'
 
-// Keys a read-only page still takes: the moves, and selecting with them. Everything else that
-// would change the text is dropped before the textarea sees it.
-const MOVES = new Set(['up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown'])
-const isMove = (key: KeyEvent) =>
-  MOVES.has(key.name) || KEY_BINDINGS.some(b => b.action !== 'newline' && b.name === key.name && !!b.ctrl === key.ctrl && !!b.meta === key.meta)
+// Keys a read-only page still takes: whatever our bindings, over OpenTUI's defaults, make a move or
+// a selection (ctrl+f and ctrl+b are OpenTUI's), and the page keys. Everything else that would
+// change the text (typing, Enter, deleting, undo) is dropped before the textarea sees it.
+const BINDINGS = [...KEY_BINDINGS, ...defaultTextareaKeyBindings]
+const EDITS = new Set(['backspace', 'delete', 'newline', 'submit', 'undo', 'redo'])
+const isEdit = (action: string) => EDITS.has(action) || action.startsWith('delete-')
+const isMove = (key: KeyEvent) => {
+  if (key.name === 'pageup' || key.name === 'pagedown') return true
+  const bound = BINDINGS.find(b => b.name === key.name && !!b.ctrl === key.ctrl && !!b.meta === key.meta && !!b.shift === key.shift)
+  return bound !== undefined && !isEdit(bound.action)
+}
 
 // The key help's key column: the widest key in KEY_HELP, and a gap.
 const KEY_COLUMN = Math.max(...KEY_HELP.map(([key]) => key.length)) + 2

@@ -395,6 +395,17 @@ test('read-only: says so on the status line, takes moves but no typing, Enter, d
   keys.pressKey('e', { ctrl: true })
   await settle(t)
   expect(area().cursorOffset).toBe(7)
+  // OpenTUI's own moves too: ctrl+b back one, and shift+← selects.
+  keys.pressKey('b', { ctrl: true })
+  keys.pressArrow('left', { shift: true })
+  await settle(t)
+  expect(area().cursorOffset).toBe(5)
+  expect(area().getSelectedText()).toBe('w')
+  // undo (ctrl+-) and deleting a word change nothing.
+  keys.pressKey('-', { ctrl: true })
+  keys.pressKey('w', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('one\ntwo')
 })
 
 test("another editor's version replaces the text and keeps the cursor's line where it still exists", async () => {

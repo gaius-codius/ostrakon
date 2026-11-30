@@ -2,8 +2,8 @@
 # `ostrakon scratch` in a real terminal (SPEC §14.12): opens the page in a private tmux server, types,
 # quits with ctrl+q, and checks that the terminal came back (normal screen, mouse off, cursor shown)
 # and that the page and cursor were saved; then reopens it and checks the cursor is where it was left.
-# Then autosave, a second window opening read-only, an edit from another editor, and SIGTERM, SIGHUP
-# and SIGINT each saving and restoring the terminal, and closing the window saving.
+# Then autosave, a second window opening read-only, an edit from another editor, and SIGTERM, SIGHUP,
+# SIGINT and SIGQUIT each saving and restoring the terminal, and closing the window saving.
 # Prints how long the page took to appear each time. Exits 1 on the first check that fails.
 #   tools/screens/scratch.sh
 # Env: SCREENS_DIR (default /tmp/ostrakon-screens): each run makes a scratch.XXXXXX folder there for
@@ -126,7 +126,7 @@ wait_for 'sh>' >/dev/null
 [ -d "$R/page/scratch.lock" ] && fail "ctrl+q left scratch.lock behind"
 echo "  ok"
 
-for sig in TERM HUP INT; do
+for sig in TERM HUP INT QUIT; do
   echo "SIG$sig saves and restores the terminal"
   printf '' > "$R/page/scratch.md"
   T send-keys -t s "$ROOT/bin/ostrakon scratch" Enter
