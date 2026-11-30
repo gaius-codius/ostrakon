@@ -1,6 +1,6 @@
 # Ostrakon: design
 
-Status: in development · Last revised 2026-10-11
+Status: in development · Last revised 2026-11-30
 
 How ostrakon works: what it does, how notes are stored and synced, and the facts about Claude Code it depends on. Code comments point to sections of this file as `SPEC §n`.
 
@@ -8,7 +8,8 @@ How ostrakon works: what it does, how notes are stored and synced, and the facts
 |---|---|
 | `plugin/` | The mod (Claude Code plugin): store, merge, sync adapters, pane and band UI |
 | `server/` | The hub (Bun + SQLite) and the phone app (PWA); setup in `docs/phone.md` |
-| `bin/ostrakon`, `install.sh`, `update.sh` | The command line (`jot`, `pair`, `hub`, `update`, `doctor`, `version`) and the install and update scripts |
+| `scratch/` | The terminal scratchpad, `ostrakon scratch` (OpenTUI on Bun, §14) |
+| `bin/ostrakon`, `install.sh`, `update.sh` | The command line (`jot`, `scratch`, `pair`, `hub`, `update`, `doctor`, `version`) and the install and update scripts |
 | `tools/` | Development tooling: screenshot pipeline, mockups, QA and experiment harnesses (their output goes to the gitignored `working-docs/`) |
 
 ---
@@ -25,6 +26,8 @@ Three jobs, in priority order:
 
 Throughout, it should be keyboard-first, quick, and calm when you aren't using it.
 
+Ways in: the pane and band in Claude Code (§4, §10), the phone (§9.3), `ostrakon jot` from a launcher or a script (§9.5), and the terminal scratchpad, `ostrakon scratch`: a plain-text page to think on, from which a line or a selection is sent as a note (§14).
+
 ### Shape
 - **Pane = Launcher**: search-first, fzf-style, with multi-pick and bundle.
 - **One view** inside the pane: notes grouped by project, filtered by the search field. No tab bar.
@@ -33,7 +36,7 @@ Throughout, it should be keyboard-first, quick, and calm when you aren't using i
 - **Sync**: pluggable adapters. A hub (usually reached over Tailscale) that also serves a phone capture form, and a folder adapter for Dropbox, Syncthing and Obsidian (§7).
 
 ### Non-goals
-Ostrakon is not a full task manager: no due dates, priorities or assignees. It also has no board view, no sharing notes with other people, and no drag-and-drop with the mouse.
+Ostrakon is not a full task manager: no due dates, priorities or assignees. It also has no board view, no sharing notes with other people, and no drag-and-drop with the mouse. Scratch pages aren't synced: only what you send from one becomes a note (§14.3).
 
 ---
 
@@ -466,6 +469,7 @@ A machine that stays on, with Bun installed, systemd (for the unit in `server/`)
 - `ostrakon jot --ask` (`bin/jot-ask`) asks for one line in the first prompt tool it finds (Omarchy's `omarchy-menu-input`, walker, fuzzel, rofi, wofi, zenity, or a macOS dialog, untested: #78), takes a leading `@name` as `--project name` (a lone `@name` is refused), and shows the answer as a notification; a refused note's text is in it, so it isn't lost.
 - `ostrakon jot [-p <name>] -` reads the note from stdin: to its end, one trailing newline (LF or CRLF) dropped, then any trailing CR (the note file can't keep one), the other newlines kept. Stdin is read only for `-`, never because it isn't a terminal: a hotkey daemon can leave it open, and `jot` would wait forever. Text and `-` together are refused; `--` before the text keeps a lone `-` as text.
 - `ostrakon jot --selection [-p <name>]` (`bin/jot-selection`) reads the primary selection with the first tool that fits (`wl-paste -p -n -t text` when `WAYLAND_DISPLAY` is set, else `xclip`, else `xsel`; `pbpaste`, the clipboard, on macOS only, untested), with a 5 s limit where `timeout` is installed. It copies the selection, up to just past the size cap, into a private temp file (never a shell variable, so bytes and newlines stay as they are), and hands it to `jot --selection`, which reads it as `-` does, only once the tool has finished well: a tool that times out or fails partway saves nothing, and the notification names the failure. A tool that reports an empty selection gives "nothing selected". On Linux it never falls back to the clipboard, which is often older and unrelated. `jot` prints the start of the saved text (80 characters, on one line) after its answer, and the notification shows it, since the selection can be a password; it isn't written to stderr when there is no notifier. With no tool it names the ones it needs.
+- `ostrakon scratch` sends through the same `jot()`, in-process (§14.6; not built yet).
 - A note's text is at most 64 KB (UTF-8 bytes), from any of these; longer text is refused and nothing is saved. Stdin is read only that far, so an endless stream ends. Blank text, and input that isn't UTF-8 text, are refused too.
 
 ---
@@ -506,16 +510,17 @@ ostrakon/
     types/index.d.ts
     tests/*.test.ts
   server/                 ← hub (Bun), jot.ts (`ostrakon jot`) + public/ (phone PWA)
+  scratch/                ← `ostrakon scratch` (OpenTUI + React on Bun, its own package.json), §14
   docs/                   ← this file, DESIGN.md, phone.md
   tools/                  ← check.sh, screenshot pipeline, harnesses (see §12)
 ```
 - A plugin may import its own files, but `import()` is not allowed.
 - A `.claude-plugin/marketplace.json` at the repo root would make it installable with `/plugin install ostrakon --marketplace gaius-codius/ostrakon`.
 
-**Built:** the storage core, the launcher pane, the Pocket band and `sent` tracking, the hub with the phone app and hub adapter, harvest, and the folder adapter. **Not built:** the git adapter and Notion.
+**Built:** the storage core, the launcher pane, the Pocket band and `sent` tracking, the hub with the phone app and hub adapter, harvest, the folder adapter, and the scratchpad's page (open, edit, quit). **Not built:** the git adapter, Notion, and the rest of the scratchpad (saving as you type, the lock, undo, copy, send: #157).
 
 ## 12. Verification
-- **Static checks:** `tools/check.sh` runs `claude plugin validate plugin/`, the type-check, `claude plugin test plugin/`, the hub's `bun test` and `tools/check-design.ts` (DESIGN.md against the code, §11 of it for the changelog rules). Type-checking needs `plugin/.claude-plugin/types/`, which the engine writes when it loads the mod.
+- **Static checks:** `tools/check.sh` runs `claude plugin validate plugin/`, the type-check, `claude plugin test plugin/`, the hub's `bun test`, the scratchpad's type-check and `bun test` (§14.12) and `tools/check-design.ts` (DESIGN.md against the code, §11 of it for the changelog rules). Type-checking needs `plugin/.claude-plugin/types/`, which the engine writes when it loads the mod.
 - **Live:** drive a real session in tmux (`tmux new-session -d -s t -x 160 -y 42 'claude …'`, `send-keys`, `capture-pane -p`), with `--debug-file` to read `ui.open`, `ui.focus` and refusal lines.
 - **Screenshots:** `tools/screens/lib.sh` (`start <fixture> <cols> <rows>`, `keys …`, `lit "text"`, `shot <name> "<caption>"`) renders `tmux capture-pane -e -N` to HTML (`ansi2html.py`) and then to PNG with headless `chromium`. Fixtures are `empty`, `few`, `long` and `many` (`fixture.py`); point a session at one with `OSTRAKON_DIR`. Wait about 2 s after opening before a shot.
 - **States worth a screenshot:** search (empty, typing, no match), groups (folded, history), picked plus bundle, the reader (a long note, scrolled), capture, edit, Pocket (0, 3, 9+ notes), the harvest band, a narrow terminal (100 columns, inline), and the light theme.
@@ -534,3 +539,133 @@ How many keystrokes common flows should take, starting with the pane closed. N i
 | Bundle 3 hand-picked notes | **10** (`ctrl+x s`, ⏎, `v`, `j`, `v`, `j`, `v`, `b`, ⏎) |
 
 Counting `ctrl+x s` as two keystrokes.
+
+---
+
+## 14. The terminal scratchpad: `ostrakon scratch`
+
+A free-form page in the terminal for thinking in plain text. Any line or selection can be sent to ostrakon as a note. The page belongs to the scratchpad. Only what you send becomes a note.
+
+**Built so far:** opening, editing and quitting the page (§14.2, §14.3, the moves in §14.8, §14.9). Autosave, the lock, undo, copy and send are designed here and not built yet (#157).
+
+### 14.1 Jobs
+
+1. **Open and write at once.** Bound to a key, the page appears with the cursor where you left it, in under 300 ms.
+2. **Never lose text.** Every change reaches the disk within a second, and quitting, closing the window or a crash loses at most that second.
+3. **Send what's worth keeping.** One key turns the selection, or the current line, into an ostrakon note, optionally filed under a project.
+
+### 14.2 Running it
+
+- `ostrakon scratch` opens the page. There's one page in v1.
+- Code: `scratch/` at the repo root, with its own `package.json` (like `server/`), run by `bin/ostrakon` with Bun. Dependencies: `@opentui/core` and `@opentui/react`, pinned to an exact version, and `react`.
+- The first run installs its packages (`bun install --frozen-lockfile` in `scratch/`), and so does the first run after an update changes `scratch/bun.lock`. `scratch/node_modules/.ostrakon-lock` is a copy of the lock they were installed from.
+- It needs Bun 1.3.14 or newer, and OpenTUI's native package for the platform (Linux x64/arm64, macOS). Without them, `ostrakon scratch` says the scratchpad isn't available on this platform, says why, and exits 1. The check runs before anything loads OpenTUI's renderer (`scratch/platform.ts`). Nothing else in ostrakon depends on it.
+- `ostrakon doctor` checks that the native package loads (`bun scratch/main.ts --check`). It's a problem to fix on a platform OpenTUI builds for, and a note on any other.
+- Launching from a key is the desktop's job. The README gives a Hyprland special-workspace bind (Hyprland calls this a "scratchpad"), plus a line for other desktops.
+
+### 14.3 The page
+
+- Location: `scratch.md` in `$OSTRAKON_SCRATCH_DIR`, else `$XDG_DATA_HOME/ostrakon/scratch/`, else `~/.local/share/ostrakon/scratch/`.
+- The folder is kept apart from the notes folder on purpose. The folder adapter (`mirrorDir`) and the hub never see it (ADR 0012), so last-writer-wins can't drop an edit. If you put the folder inside Dropbox or Syncthing, that's your choice, with their conflict copies.
+- Plain text, UTF-8, saved exactly as typed. No front matter. The cursor position is kept in a separate file, `.scratch.state.json` (`{"cursor": <offset>}`), so the page stays clean for other editors. A cursor past the end, or state that can't be read, opens at the top.
+- A page that exists but can't be read (no permission, a folder in its place) is an error, and the scratchpad doesn't open: an empty page saved over it would lose it.
+- No size cap on the page.
+
+### 14.4 Saving
+
+- **Autosave:** 500 ms after the last change. Write a temp file in the same folder, then rename it over `scratch.md` (§6.2).
+- **On exit:** save at once on `ctrl+q` (built), SIGTERM, SIGHUP (window closed) and SIGINT, then restore the terminal and exit 0.
+- **SIGKILL** can't be caught. You lose at most the last 500 ms of typing, and the terminal is left in the alternate screen with the mouse on (`reset` fixes it). Accepted.
+- **A save fails** (disk full, permissions): the status line says so in the error tone and keeps retrying every 5 s. The text stays in memory, and quitting asks before it discards anything.
+
+### 14.5 One instance, and edits from outside
+
+- **Lock:** on open, take `scratch.lock` in the page's folder with an atomic `mkdir`, writing the owner's PID and host, as the store does (§6.2).
+  - If a live process holds it, open the page **read-only** and say so on the status line. Don't wait for the lock.
+  - If the owner is gone (the PID isn't running on this host), take the lock over.
+  - Release it on every exit path in §14.4.
+- **Changes from another editor** (nvim, Obsidian), noticed by polling the file's mtime and size every 2 s, as §6.4 polls notes:
+  - With no unsaved changes, reload from disk and keep the cursor's line if it still exists.
+  - With unsaved changes, keep ours and save it. Copy the disk version to `scratch.<UTC stamp>.md` next to it, and say so on the status line. Neither side is lost.
+
+### 14.6 Sending to ostrakon
+
+- `ctrl+s` sends the selection, or the current logical line when nothing is selected. The text is trimmed. Empty text: "nothing to send", and nothing is saved.
+- **The project:**
+  - A leading `@name` files the note under that project, matched as `jot --project` matches (§9.5), and the `@name` is dropped from the note. This is the same rule as `jot --ask`.
+  - Otherwise the note goes under the project of the folder `ostrakon scratch` was started in, if the notes know that project (ADR 0007).
+  - Otherwise it has no project.
+  - An unknown or ambiguous `@name` is refused with the known names, and nothing is saved.
+- **The path:** call `jot()` from `server/jot.ts` in-process, with the same deps. It is the code path behind `ostrakon jot` and #155. The note is `by: you`, `origin` this host, written with a temp file and a rename, then posted to the hub with a 3 s bound.
+- **Never block the UI.** Sending runs async. The status line shows `sending…`, then the result: `Saved.` / `Saved to <project>.`, plus any hub message from `jot()`. Text over `jot`'s cap (64 KB, §9.5) is refused with the reason.
+- The page isn't changed by a send in v1: no marks, nothing removed. Whether to mark sent text is an open question (§14.10).
+
+### 14.7 Copying
+
+- The app turns on mouse reporting, so a drag selects text in the app and the terminal can't copy it. The app copies for itself.
+- `ctrl+c` with a selection copies it two ways:
+  - **OSC 52:** an escape sequence that asks the terminal to set the clipboard. It works over ssh, but a multiplexer may drop it.
+  - **`wl-copy`** when `WAYLAND_DISPLAY` is set, plus `wl-copy -p` for the primary selection. On macOS, `pbcopy`. On X11, `xclip -selection clipboard`.
+- **Rule for every helper the app runs:** spawn it async, with stdout and stderr ignored, and kill it after 2 s. Never `spawnSync`, and never wait on its pipes. `wl-copy` leaves a child that holds inherited pipes open, and waiting on them froze the spike.
+- `ctrl+c` with no selection does nothing, and the status line says "nothing selected". It never quits.
+- `ctrl+x` cuts: it copies, then deletes the selection.
+- Paste comes from the terminal: its paste key sends bracketed paste, and the app takes multi-line text as typed. The app has no paste key of its own in v1.
+- Holding Shift while dragging hands the mouse back to the terminal in most terminals. The status line hint mentions it once, on first run.
+
+### 14.8 Keys
+
+Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/keys.ts`), over OpenTUI's defaults. None of ours uses `super`, which Hyprland takes for itself.
+
+| Key | Action |
+|---|---|
+| `ctrl+s` | Send the selection or the line to ostrakon |
+| `ctrl+c` / `ctrl+x` | Copy / cut the selection |
+| `ctrl+z` / `ctrl+y` | Undo / redo |
+| `ctrl+a` / `ctrl+e` | Start / end of line |
+| `alt+a` / `alt+e` | Start / end of the wrapped row |
+| `ctrl+←` / `ctrl+→`, `alt+b` / `alt+f` | Word back / forward |
+| `ctrl+home` / `ctrl+end`, `alt+<` / `alt+>` | Top / bottom of the page |
+| Shift + any move | Extend the selection |
+| `Enter` | New line (OpenTUI's default is submit; overridden) |
+| `ctrl+q` | Save and quit |
+| `ctrl+g` | Show the key help in the page's place; any key brings the page back |
+
+- **Selection** is the text between its two ends, as in an editor (OpenTUI's `selectionOccupancy: boundary`). OpenTUI's default also takes the character under the far end, as a terminal's mouse selection does, so a word selected with `ctrl+shift+→` came with the next word's first letter.
+- **Which terminals send which keys:** `ctrl+shift+<letter>` and `alt+shift+<letter>` reach the app only through the kitty keyboard protocol, which OpenTUI turns on where the terminal has it (kitty, Ghostty, foot, WezTerm, Alacritty). Elsewhere (tmux, most others) they arrive as `ctrl+<letter>` and an `alt`+arrow, so selecting uses Shift with the arrows, `ctrl+home` and `ctrl+end`.
+- **`alt+<` and `alt+>`** arrive without that protocol as ESC then the key, which OpenTUI's parser leaves unnamed. The page hands those two to the textarea again as the named keys, so the bindings still decide what they do.
+- **Undo** groups steps: one step per word, and a new step after a pause of 1 s or a cursor jump. A paste is one step. OpenTUI's native history can't group steps (it has only `undo()`, `redo()` and `clearHistory()`), so the app keeps its own history:
+  - Edits are stored as diffs (offset, removed, inserted, cursor before and after), not page copies, capped at 500 steps.
+  - The diffs are fed from `onContentChange`. A change whose text equals the history's current text is ignored, because `setText` reports its own change afterwards. Without that check, every undo cleared the redo stack.
+  - `ctrl+z` / `ctrl+y` are handled by the app. OpenTUI's own undo keys (`ctrl+-`, `super+z`) are unbound, so the two histories can never disagree.
+  - Don't feed `onCursorChange` into the history: it fires on every typed character, so each character became its own step.
+  - Prototyped and tested against a real textarea (2026-11-14): words, pauses, backspaces and paste each undo as one step, and redo works. 500 steps on a 400 KB page used ~15 MB of heap.
+
+### 14.9 Look
+
+- Uses the pane's tokens from `plugin/src/ui/look.ts` (colours, glyphs, the shard). The terminal's own background, with no fill.
+- Layout: the page fills the window. One status line at the bottom shows the last result (sent, copied, saved, error) or the key hint, and the project a send would go to. Built so far: the hint (`✎ scratch · ctrl+g keys · ctrl+q quit`), and `⚠ Couldn't save: <why>` when the save on `ctrl+q` fails, which keeps the page open.
+- The key help takes the page's place rather than drawing over it: a box with no fill shows what's under it, and the page keeps the terminal's own background.
+- Soft wrap at word boundaries (`wrapMode: word`). Wrapping is visual only; the file keeps its lines.
+- Copy rules from CONTRIBUTING apply: short and literal. For example "Saved to cc.", "Copied 19 characters.", "Read-only: open in another window."
+
+### 14.10 Open questions
+
+- **Marking sent text:** dim it, prefix it, or leave the page alone (v1)?
+- **Several pages:** a page switcher, or one page per project?
+- **Project picker:** is `@name` enough, or should a key open a picker like the pane's target picker (§4)?
+- **OSC 52 through herdr:** does herdr forward it? It doesn't matter on Wayland, where `wl-copy` covers copying. It matters over ssh.
+
+### 14.11 Non-goals (v1)
+
+- Syncing pages (through the hub, the folder adapter or anything else ostrakon runs).
+- Rich text, Markdown preview, syntax highlighting.
+- Search within the page.
+- Triage or listing notes. That's the pane's job, and the phone's.
+- Replacing the pane in Claude Code.
+
+### 14.12 Verification
+
+- Unit tests with OpenTUI's test renderer (`@opentui/react/test-utils`): typing, newline on Enter, wrap, undo grouping, selection, send (`jot()` with fake deps), copy (with a fake `wl-copy` that leaves a child holding stdout open, the case that froze the spike), and read-only when locked.
+- Save tests: autosave timing, a save on SIGTERM and SIGHUP, the conflict copy on an outside edit, and stale-lock takeover.
+- A real-terminal check, `tools/screens/scratch.sh` (its own tmux server, page folder and `HOME`): open, type, the key help, quit. Then it checks that the terminal is restored (tmux's `alternate_on`, `mouse_any_flag` and `cursor_flag` are `0 0 1`), that the page is saved as typed, and that a second open puts the cursor where it was left. It prints how long the page took to appear. Send and copy join it as they're built.
+- Never touch the user's real clipboard, notes or hub in tests.

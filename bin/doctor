@@ -595,13 +595,33 @@ if has bun; then
   bv=$(bun --version 2>/dev/null)
   if [ "$bv" = "$(tested bun)" ]; then ok "bun $bv"; else note "bun $bv; tested with $(tested bun)"; fi
 else
-  note "bun not found; only the hub, ostrakon pair and ostrakon jot need it"
+  note "bun not found; only the hub, ostrakon pair, ostrakon jot and ostrakon scratch need it"
 fi
 has git || bad "git not found; ostrakon update needs it"
 case :$PATH: in
   *:"$HOME/.local/bin":*) ok "~/.local/bin is on your PATH" ;;
   *) note "~/.local/bin isn't on your PATH, so the ostrakon command only works by its full path" ;;
 esac
+
+# The scratchpad (SPEC §14.2): optional, so a platform OpenTUI doesn't build for is a note, not a
+# problem. On one it does build for, a native package that won't load needs fixing.
+echo "== the scratchpad"
+if ! has bun; then
+  note "bun not found; ostrakon scratch needs it"
+elif [ ! -d "$ROOT/scratch/node_modules/@opentui/core" ]; then
+  note "its packages aren't installed yet; ostrakon scratch installs them the first time it runs"
+elif why=$(bun "$ROOT/scratch/main.ts" --check 2>&1); then
+  ok "ostrakon scratch can run here (OpenTUI's native package loads)"
+else
+  case $(uname -s)-$(uname -m) in
+    Linux-x86_64 | Linux-aarch64 | Darwin-x86_64 | Darwin-arm64)
+      case $why in
+        *'needs Bun'*) bad "ostrakon scratch can't run: $why; update Bun (https://bun.sh)" ;;
+        *) bad "ostrakon scratch can't run: $why. To reinstall its packages: cd $ROOT/scratch && bun install --frozen-lockfile" ;;
+      esac ;;
+    *) note "ostrakon scratch isn't available on this platform: $why" ;;
+  esac
+fi
 
 echo
 if [ $problems = 0 ]; then echo "All good."; elif [ $problems = 1 ]; then echo "1 thing to fix, marked !! above."; exit 1
