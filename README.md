@@ -57,7 +57,8 @@ Use one or the other. The install script offers to add the [keybindings](#keybin
 
 - **Claude Code** with mods support (see the [mods docs](https://code.claude.com/docs/en/plugins/mods/overview)). Needs 2.1.301 or later, tested with 2.1.325; mods are still changing, so a much older or newer version may not work.
 - **git**, and **python3** for the install script (without it, the script tells you the one line to add yourself).
-- **For the hub:** [Bun](https://bun.sh) (tested with 1.4.4) to run the hub and to use `ostrakon pair` and `ostrakon jot` (`ostrakon scratch` needs 1.4.0 or newer), and `qrencode` for the pairing QR code. `install.sh --hub` sets the hub up as a systemd service, so that part is Linux-only for now; elsewhere, run `ostrakon hub` however you like to keep things running.
+- **For the hub:** [Bun](https://bun.sh) (tested with 1.4.4) to run the hub and to use `ostrakon pair` and `ostrakon jot`, and `qrencode` for the pairing QR code. `install.sh --hub` sets the hub up as a systemd service, so that part is Linux-only for now; elsewhere, run `ostrakon hub` however you like to keep things running.
+- **For `ostrakon scratch`:** Bun 1.4.0 or newer, on Linux or macOS ([Terminal scratchpad](#terminal-scratchpad)).
 
 Tested on Linux. macOS should work for the mod but hasn't been tried yet; reports are welcome.
 
@@ -268,7 +269,7 @@ ostrakon scratch
 
 A plain-text page in the terminal to think on. Write freely, then press `ctrl+s` to save the line you're on, or the selection, as a note. Only what you send becomes a note.
 
-- **Needs** Bun 1.4.0 or newer, on Linux or macOS. The first run installs its packages. `ostrakon doctor` says whether it can run here.
+- **Needs** Bun 1.4.0 or newer, on Linux or macOS (x64 or arm64). macOS is untested so far. The first run installs its packages. `ostrakon doctor` checks that it can run here.
 - **Saves as you type**, within a second, and on `ctrl+q` or when the window closes. It opens again with the cursor where you left it.
 
 ### Keys
@@ -279,13 +280,14 @@ A plain-text page in the terminal to think on. Write freely, then press `ctrl+s`
 | `ctrl+c` / `ctrl+x` | Copy / cut the selection |
 | `ctrl+z` / `ctrl+y` | Undo / redo |
 | `ctrl+q` | Save and quit |
-| `ctrl+g` | Show all the keys |
+| `ctrl+g` | Show the keys, including the moves |
 
-- **Sending:** start the text with `@name` to file it under that project: `@cc fix the flaky test`. Otherwise it goes under the project of the folder you started `ostrakon scratch` in, if your notes know that project, else it's unfiled. The status line shows where: `ctrl+s send to cc`.
+- **Sending:** start the text with `@name` to file it under a project your notes already know: `@cc fix the flaky test`. Otherwise it goes under the project of the folder you started `ostrakon scratch` in, if your notes know that project, else it's unfiled.
+- **Where it goes** shows on the status line before you send (`ctrl+s send to cc`), and after: `Saved to cc.`
 - **Limit:** a note holds at most 64 KB. Longer text is refused, and nothing is saved.
 - **The page stays as it is** after a send: nothing is marked or removed.
-- **Copying** goes to the clipboard with `wl-copy` (Wayland), `pbcopy` (macOS) or `xclip` (X11), and through the terminal (OSC 52), so it works over ssh in most terminals.
-- **Selecting:** drag with the mouse, or hold Shift with any move. Shift+drag selects for the terminal instead, in most terminals.
+- **Copying** goes to the clipboard with `wl-copy` (Wayland), `pbcopy` (macOS) or `xclip` (X11). It also goes through the terminal (OSC 52), which works over ssh where your terminal allows it; tmux and other multiplexers may drop it.
+- **Selecting:** drag with the mouse, or hold Shift with the arrows, `ctrl+home` or `ctrl+end`. Shift+drag selects for the terminal instead, in most terminals.
 - **Pasting** uses your terminal's paste key.
 - **Undo** goes back a word at a time. A pause of a second, a paste or a cut is a step of its own.
 
@@ -295,21 +297,27 @@ A plain-text page in the terminal to think on. Write freely, then press `ctrl+s`
 
 - **Plain text.** You can open it in another editor too. The scratchpad reloads it when it changes. If both changed, it keeps its own text and saves the other version beside it as `scratch.<time>.md`.
 - **One window at a time.** A second window opens the page read-only.
-- **Not synced.** The hub and the folder sync never see the page. You can sync its folder yourself (Syncthing, Dropbox). Then an edit made on two machines at once becomes that tool's conflict copy.
+- **Not synced.** The hub and the folder sync never see the page. You can sync its folder yourself (Syncthing, Dropbox):
+  - An edit made on two machines at once becomes that tool's conflict copy.
+  - The window's lock (`scratch.lock`) syncs too. While the page is open on one machine, it opens read-only on the other.
 
 ### A quick-launch key
 
-On Hyprland, a special workspace shows and hides the page over whatever you're doing (Hyprland calls this a "scratchpad"). `super+ctrl+j` shows it, and opens the page there if it isn't running. In your Hyprland config, with your terminal in place of `kitty`:
+Bind a key to open your terminal running the scratchpad, such as `kitty -e ~/.local/bin/ostrakon scratch`.
+
+On Hyprland, a special workspace shows and hides the page over whatever you're doing (Hyprland calls this a "scratchpad"). `super+ctrl+j` shows it, and opens the page there when the workspace is empty. Press it again to hide the page; it keeps running. Use your terminal in place of `kitty`.
+
+In `hyprland.conf`:
 
 ```
-workspace = special:ostrakon, on-created-empty:kitty -e ~/.local/bin/ostrakon scratch
+workspace = special:ostrakon, on-created-empty:[workspace special:ostrakon silent] kitty -e ~/.local/bin/ostrakon scratch
 bindd = SUPER CTRL, J, Ostrakon scratchpad, togglespecialworkspace, ostrakon
 ```
 
-On Omarchy, in `~/.config/hypr/bindings.lua`:
+In `hyprland.lua`, or on Omarchy in `~/.config/hypr/bindings.lua` (Omarchy opens its default terminal with `xdg-terminal-exec`):
 
 ```lua
-o.bind("SUPER + CTRL + J", "Ostrakon scratchpad", hl.dsp.workspace.toggle_special("ostrakon"))
+hl.bind("SUPER + CTRL + J", hl.dsp.workspace.toggle_special("ostrakon"), { description = "Ostrakon scratchpad" })
 hl.on("workspace.created", function(ws)
   if ws and ws.name == "special:ostrakon" and ws.is_empty then
     hl.exec_cmd("xdg-terminal-exec ~/.local/bin/ostrakon scratch", { workspace = "special:ostrakon silent" })
@@ -317,7 +325,7 @@ hl.on("workspace.created", function(ws)
 end)
 ```
 
-Elsewhere, bind a key to open your terminal running `~/.local/bin/ostrakon scratch`, such as `kitty -e ~/.local/bin/ostrakon scratch`.
+Both were tried on Hyprland 0.56.
 
 ## Known limitations
 

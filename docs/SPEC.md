@@ -560,10 +560,10 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 
 - `ostrakon scratch` opens the page. There's one page in v1.
 - Code: `scratch/` at the repo root, with its own `package.json` (like `server/`), run by `bin/ostrakon` with Bun. Dependencies: `@opentui/core` and `@opentui/react`, pinned to an exact version, and `react`.
-- The first run installs its packages (`bun install --frozen-lockfile` in `scratch/`), and so does the first run after an update changes `scratch/bun.lock`. `scratch/node_modules/.ostrakon-lock` is a copy of the lock they were installed from.
+- The first run installs its packages (`bun install --frozen-lockfile --production` in `scratch/`), and so does the first run after an update changes `scratch/bun.lock`. `scratch/node_modules/.ostrakon-lock` is a copy of the lock they were installed from.
 - It needs Bun 1.4.0 or newer (OpenTUI needs 1.3.14, and `scratch/bun.lock`, lockfile version 2, needs 1.4.0 to install), and OpenTUI's native package for the platform (Linux x64/arm64, macOS). Without them, `ostrakon scratch` says the scratchpad isn't available on this platform, says why, and exits 1. The check runs before anything loads OpenTUI's renderer (`scratch/platform.ts`); `bin/ostrakon` checks the Bun version before installing too, since an older Bun fails on the lock with the wrong reason. Nothing else in ostrakon depends on it.
 - `ostrakon doctor` checks that the native package loads (`bun scratch/main.ts --check`). It's a problem to fix on a platform OpenTUI builds for, and a note on any other.
-- Launching from a key is the desktop's job. The README ("A quick-launch key") gives a Hyprland special-workspace bind (Hyprland calls this a "scratchpad") in Hyprland's config form and Omarchy's `bindings.lua` form, plus a line for other desktops. The special workspace opens the page when it's created empty, so the key never starts a second window, and opens a new one after `ctrl+q`.
+- Launching from a key is the desktop's job. The README ("A quick-launch key") gives a Hyprland special-workspace bind (Hyprland calls this a "scratchpad") in `hyprland.conf` and Lua (`hyprland.lua`, Omarchy's `bindings.lua`) forms, after a line for any desktop. The page opens when the special workspace is created empty, so the key shows the same window again, and opens a new one after `ctrl+q` closes it. A page already open in another window opens read-only there (§14.5).
 
 ### 14.3 The page
 
@@ -623,7 +623,7 @@ A free-form page in the terminal for thinking in plain text. Any line or selecti
 - `ctrl+c` with no selection does nothing, and the status line says `Nothing selected.` It never quits.
 - `ctrl+x` cuts: it copies, then deletes the selection, as one undo step. The text goes at once; if the copy then fails, the status line says `⚠ Not copied. ctrl+z puts the text back · <why>`, or only `⚠ Couldn't copy: <why>` when something has changed the text since, so one `ctrl+z` no longer would. A read-only page copies on `ctrl+x` and keeps the text.
 - Paste comes from the terminal: its paste key sends bracketed paste, and the app takes multi-line text as typed. The app has no paste key of its own in v1.
-- Holding Shift while dragging hands the mouse back to the terminal in most terminals. On the first run (no cursor kept in `.scratch.state.json` yet) the hint ends with `shift+drag selects for the terminal`, last so a narrow window cuts it rather than `ctrl+q`. The key help lists it every time.
+- Holding Shift while dragging hands the mouse back to the terminal in most terminals. On the first run (no `.scratch.state.json` yet) the hint adds `shift+drag selects for the terminal` after `ctrl+q quit`, then where a send goes (§14.6), so a narrow window cuts those rather than `ctrl+q`. The key help lists it every time.
 
 ### 14.8 Keys
 
@@ -641,7 +641,7 @@ Every editing key is a binding on the textarea (OpenTUI `keyBindings`, `scratch/
 | Shift + any move | Extend the selection |
 | `Enter` | New line (OpenTUI's default is submit; overridden) |
 | `ctrl+q` | Save and quit |
-| `ctrl+g` | Show the key help in the page's place; any key brings the page back |
+| `ctrl+g` | Show the key help in the page's place; any other key brings the page back (`ctrl+q` still quits) |
 
 - **Selection** with the keys is the text between its two ends, as in an editor (OpenTUI's `selectionOccupancy: boundary`). OpenTUI's default also takes the character under the far end, so a word selected with `ctrl+shift+→` came with the next word's first letter.
 - **A mouse drag** takes the cell under the pointer too, as a terminal's selection does: dragging from the `a` to the second `a` of `alpha` selects `alpha`. OpenTUI reads the occupancy when the selection is read, not when it's made, so the page switches to `cell` on a left-button press and back to `boundary` after the next key that reaches the textarea (`ctrl+c` and `ctrl+x` don't). After, so typing over a drag replaces all of it.
