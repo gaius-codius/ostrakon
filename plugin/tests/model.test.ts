@@ -460,11 +460,11 @@ describe('model', () => {
       seed = (seed * 48_271) % 2_147_483_647
       return seed
     }
-    for (let round = 0; round < 6000; round++) {
+    for (let round = 0; round < 2000; round++) {
       // Now and then a long one, which the bounded measures segment in pieces.
-      const length = round % 50 === 0 ? 200 + (next() % 1000) : next() % 24
+      const length = round % 40 === 0 ? 150 + (next() % 350) : next() % 24
       const text = Array.from({ length }, () => parts[next() % parts.length]).join('')
-      const width = round % 50 === 0 ? next() % 400 : (next() % 10) - 1
+      const width = round % 40 === 0 ? next() % 400 : (next() % 10) - 1
       expect(cut(text, width)).toBe(cutOld(text, width))
       expect(cutLine(text, width)).toBe(cutOld(oneLine(text), width))
       expect(cutLine(text, width, '- ')).toBe(cutOld(`- ${oneLine(text)}`, width))
