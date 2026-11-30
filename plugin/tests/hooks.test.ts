@@ -1943,3 +1943,23 @@ test('a note deleted while it is read says it is gone, and offers only back', as
   expect(await ui.find({ type: 'Input', key: 'q' })).toBeDefined()
   await ui.unmount()
 })
+
+test('a note of one 70 KB run with no spaces opens the pane at once, its row cut with … (#180)', async ($, on) => {
+  const dir = fixture()
+  const long = 'y'.repeat(70_000)
+  put(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH04', long, CC, 1)
+  await startSession($, on, dir)
+  const started = performance.now()
+  await run($, 'jot', '')
+  const ui = await mountPane($)
+  await ui.input({ key: 'q', text: '', kind: 'submit' })
+  const drawn = ((await ui.findAll({ type: 'Text' })) as Drawn[]).map(textOf)
+  // Wrapping it for the preview took seconds a line, and the engine unloads a mod that blocks for 5.
+  expect(performance.now() - started).toBeLessThan(2000)
+  // Cut to the row's text column: the pane is a column narrower than the body, and the age sits right.
+  const textWidth = PANE.props.bodyColumns - 1 - TEXT_COLUMN - 1 - WIDTH.age
+  expect(drawn).toContain(`${'y'.repeat(textWidth - 1)}…`)
+  // The preview shows its first lines, the last of them cut.
+  expect(drawn.some(text => text.startsWith(`${GLYPH.quote} yyy`) && text.endsWith(GLYPH.more))).toBe(true)
+  await ui.unmount()
+})
