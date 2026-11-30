@@ -18,7 +18,7 @@ import { useKeyboard } from '@opentui/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { GLYPH, MS } from '../plugin/src/ui/look.ts'
-import type { Copy } from './clipboard.ts'
+import { type Copied, type Copy, TERMINAL_ONLY } from './clipboard.ts'
 import { createHistory, type Restore } from './history.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
 import { KEY_BINDINGS, KEY_HELP, LEGACY_ALT, NATIVE_UNDO } from './keys.ts'
@@ -42,10 +42,18 @@ export const STATUS = {
   conflict: (copy: string) => `Changed on disk too. That version is in ${copy}.`,
   copied: (n: number) => `Copied ${characters(n)}.`,
   cut: (n: number) => `Cut ${characters(n)}.`,
+  // Only the terminal was asked to copy (OSC 52): it, or a multiplexer, may have dropped it.
+  copiedTerminal: (n: number) => `Copied ${characters(n)}, if the terminal took it.`,
+  cutTerminal: (n: number) => `Cut ${characters(n)}, if the terminal took it.`,
   nothingSelected: 'Nothing selected.',
   copyFailed: (why: string) => `${GLYPH.problem} Couldn't copy: ${why}`,
   // A cut takes the text out at once; if the copy then fails, it's one ctrl+z away.
   cutFailed: (why: string) => `${GLYPH.problem} Not copied. ctrl+z puts the text back · ${why}`,
+  // ctrl+q while a cut's copy runs waits for it, so the cut text isn't lost on the way out.
+  quitWaits: 'Copying the cut text, then quitting…',
+  // ctrl+q with cut text in neither the page nor a clipboard asks first.
+  quitCutLost: (why: string) => `${GLYPH.problem} Cut text not copied. ctrl+q again quits without it · ${why}`,
+  quitCutTerminal: (n: number) => `Cut ${characters(n)}, if the terminal took it. ctrl+q again quits.`,
   // Where ctrl+s sends, after the hint: the starting folder's project, when the notes know it.
   sendTo: (project: string | undefined) => (project === undefined ? ' · ctrl+s send' : ` · ctrl+s send to ${project}`),
   sending: 'sending…',
@@ -176,9 +184,18 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   }
   // OpenTUI keeps a history of its own for every edit, which nothing here reads: drop it.
   const forgetNative = () => area.current?.editBuffer.clearHistory()
-  // Only the latest copy's, and the latest send's, result reaches the status line.
+  // Only the latest copy's result reaches the status line, and the latest send's, but for a refusal.
   const copies = useRef(0)
   const sends = useRef(0)
+  // A refusal on the status line, which a send's `Saved.` doesn't replace until the next ctrl+s:
+  // with sends overlapping, the user would believe a note was sent that wasn't.
+  const refusalShown = useRef(false)
+  // Cuts whose copy hasn't answered yet, and the cut text that reached no clipboard: ctrl+q never
+  // quits with cut text in neither the page nor a clipboard without asking.
+  const cutsCopying = useRef(0)
+  const uncopied = useRef<{ text: string; why: string }[]>([])
+  // A cut that went only to the terminal while ctrl+q waited: the user hasn't seen it, so ask.
+  const unseenTerminalCut = useRef<string>(undefined)
   // The last ctrl+s's text and time: without the kitty protocol a held key has no repeat flag, so
   // the same text again within SEND_REPEAT_MS of the last press is that key held, not a new send.
   const lastSend = useRef<{ text: string; at: number }>(undefined)
@@ -198,7 +215,16 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   const status = news ?? resting
   // A ctrl+q that couldn't save arms the next one to quit without saving; any other key disarms it.
   const quitArmed = useRef(false)
+  // A ctrl+q that asked about cut text arms the next one to quit without it.
+  const cutAsked = useRef(false)
+  // ctrl+q came while a cut's copy ran: quit once it answers.
+  const quitWaiting = useRef(false)
   const quitAskedAt = useRef(0)
+  // News replaces an ask on the status line, so the ask's ctrl+q no longer quits.
+  const disarm = () => {
+    quitArmed.current = false
+    cutAsked.current = false
+  }
   const passing = useRef<ReturnType<typeof setTimeout>>(undefined)
   // Shows news on the status line; a passing one gives way to the hint after a moment.
   const say = (next: Status, passes: boolean) => {
@@ -230,14 +256,69 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
     }
     const cutAt = history.version
     const nth = ++copies.current
-    void copy(text).then(why => {
-      if (nth !== copies.current) return
-      // News replaces the quit ask, as the keeper's does, so ctrl+q no longer quits unsaved.
-      quitArmed.current = false
-      if (why === undefined) say({ text: cutting ? STATUS.cut(count(text)) : STATUS.copied(count(text)), tone: 'note' }, true)
-      // ctrl+z puts the cut back only while nothing has come after it.
-      else say({ text: cutting && history.version === cutAt ? STATUS.cutFailed(why) : STATUS.copyFailed(why), tone: 'problem' }, false)
-    })
+    if (cutting) cutsCopying.current++
+    const answer = (why: Copied) => {
+      if (cutting) {
+        cutsCopying.current--
+        if (typeof why === 'string') uncopied.current.push({ text, why })
+        else if (why === TERMINAL_ONLY && quitWaiting.current) unseenTerminalCut.current = text
+      }
+      if (nth === copies.current) {
+        disarm()
+        const n = count(text)
+        if (why === undefined) say({ text: cutting ? STATUS.cut(n) : STATUS.copied(n), tone: 'note' }, true)
+        // ctrl+z puts the cut back only while nothing has come after it.
+        else if (typeof why === 'string')
+          say({ text: cutting && history.version === cutAt ? STATUS.cutFailed(why) : STATUS.copyFailed(why), tone: 'problem' }, false)
+        // Only the terminal took it: this stays until the next news, so the user knows to check.
+        else say({ text: cutting ? STATUS.cutTerminal(n) : STATUS.copiedTerminal(n), tone: 'note' }, false)
+      }
+      if (quitWaiting.current && cutsCopying.current === 0) {
+        quitWaiting.current = false
+        quit((now ?? Date.now)())
+      }
+    }
+    // A copy that throws still answers: a ctrl+q waiting on it would otherwise wait for ever.
+    void copy(text).then(answer, (e: unknown) => answer(e instanceof Error ? e.message : String(e)))
+  }
+
+  // What ctrl+q asks before quitting with cut text in neither the page nor a clipboard, if anything.
+  // Text put back in the page (ctrl+z) is no longer lost.
+  const cutAsk = (): Status | undefined => {
+    const page = area.current?.plainText ?? ''
+    uncopied.current = uncopied.current.filter(c => !page.includes(c.text))
+    const lost = uncopied.current.at(-1)
+    if (lost) return { text: STATUS.quitCutLost(lost.why), tone: 'problem' }
+    const terminal = unseenTerminalCut.current
+    if (terminal !== undefined && !page.includes(terminal)) return { text: STATUS.quitCutTerminal(count(terminal)), tone: 'note' }
+    return undefined
+  }
+
+  // ctrl+q: waits for a cut's copy, asks about cut text no clipboard has, then saves and quits, or
+  // asks again when the save fails.
+  const quit = (at: number) => {
+    if (!quitArmed.current && !cutAsked.current) {
+      if (cutsCopying.current > 0) {
+        quitWaiting.current = true
+        return say({ text: STATUS.quitWaits, tone: 'note' }, false)
+      }
+      const ask = cutAsk()
+      if (ask) {
+        cutAsked.current = true
+        quitAskedAt.current = at
+        return say(ask, false)
+      }
+    }
+    const force = quitArmed.current
+    cutAsked.current = false
+    uncopied.current = []
+    unseenTerminalCut.current = undefined
+    const why = onQuit(force)
+    if (why !== undefined) {
+      quitArmed.current = true
+      quitAskedAt.current = at
+      say({ text: STATUS.quitAnyway(why), tone: 'problem' }, false)
+    }
   }
 
   // ctrl+s: the selection, else the cursor's line, as a note. The page isn't changed. Sends run
@@ -250,10 +331,15 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
     const held = lastSend.current?.text === text && at - lastSend.current.at < SEND_REPEAT_MS
     lastSend.current = { text, at }
     if (held) return
+    refusalShown.current = false
     const nth = ++sends.current
     const answer = (result: SendResult) => {
-      if (nth !== sends.current) return
-      quitArmed.current = false
+      // A refusal always shows, whichever send it came from; a `Saved.` only for the latest send,
+      // and not over a refusal still on the status line.
+      const refused = result.kind === 'refused' && result.why !== NOTHING
+      if (!refused && (nth !== sends.current || refusalShown.current)) return
+      if (refused) refusalShown.current = true
+      disarm()
       if (result.kind === 'saved') say({ text: STATUS.sent(result.saved, result.hub), tone: 'note' }, result.hub === undefined)
       else if (result.why === NOTHING) say({ text: STATUS.nothingToSend, tone: 'note' }, true)
       else say({ text: STATUS.notSent(result.why), tone: 'problem' }, false)
@@ -286,8 +372,7 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
         },
       },
       event => {
-        // News replaces the ask on the status line, so the ask's ctrl+q no longer quits unsaved.
-        quitArmed.current = false
+        disarm()
         say(statusOf(event), isPassing(event))
       },
     )
@@ -298,19 +383,14 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
     if (key.ctrl && key.name === 'q') {
       // A held ctrl+q repeats: only a fresh press may answer the ask. Without the kitty protocol a
       // held key has no repeat flag, so a press this soon after the ask counts as the same one held.
-      if (key.repeated) return
+      if (key.repeated || quitWaiting.current) return
       const at = (now ?? Date.now)()
-      if (quitArmed.current && at - quitAskedAt.current < SEND_REPEAT_MS) return
-      const why = onQuit(quitArmed.current)
-      if (why !== undefined) {
-        quitArmed.current = true
-        quitAskedAt.current = at
-        clearTimeout(passing.current)
-        setStatus({ text: STATUS.quitAnyway(why), tone: 'problem' })
-      }
-      return
+      if ((quitArmed.current || cutAsked.current) && at - quitAskedAt.current < SEND_REPEAT_MS) return
+      return quit(at)
     }
-    quitArmed.current = false
+    // Any other key answers no to an ask, and stops a quit waiting on a cut's copy.
+    disarm()
+    quitWaiting.current = false
     // The help closes on any key, which then goes no further; ctrl+g opens it.
     if (helpShown.current || (key.ctrl && key.name === 'g')) {
       key.stopPropagation()

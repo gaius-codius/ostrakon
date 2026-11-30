@@ -286,7 +286,7 @@ A plain-text page in the terminal to think on. Write freely, then press `ctrl+s`
 - **Where it goes** shows on the status line before you send (`ctrl+s send to cc`), and after: `Saved to cc.`
 - **Limit:** a note holds at most 64 KB. Longer text is refused, and nothing is saved.
 - **The page stays as it is** after a send: nothing is marked or removed.
-- **Copying** goes to the clipboard with `wl-copy` (Wayland), `pbcopy` (macOS) or `xclip` (X11). It also goes through the terminal (OSC 52), which works over ssh where your terminal allows it; tmux and other multiplexers may drop it.
+- **Copying** goes to the clipboard with `wl-copy` (Wayland), `pbcopy` (macOS) or `xclip` (X11). It also goes through the terminal (OSC 52), which works over ssh where your terminal allows it; tmux and other multiplexers may drop it. With no clipboard tool, the status line says the copy went only through the terminal, so you know to check.
 - **Selecting:** drag with the mouse, or hold Shift with the arrows, `ctrl+home` or `ctrl+end`. Shift+drag selects for the terminal instead, in most terminals.
 - **Pasting** uses your terminal's paste key.
 - **Undo** goes back a word at a time. A pause of a second, a paste or a cut is a step of its own.
