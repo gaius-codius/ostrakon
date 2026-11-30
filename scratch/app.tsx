@@ -142,6 +142,8 @@ export function Scratch({ initial, cursor, readOnly, onReady, onChange, onQuit }
         },
       },
       event => {
+        // News replaces the ask on the status line, so the ask's ctrl+q no longer quits unsaved.
+        quitArmed.current = false
         clearTimeout(passing.current)
         setStatus(statusOf(event))
         if (isPassing(event)) passing.current = setTimeout(() => setStatus(resting), MS.saved)
@@ -152,6 +154,8 @@ export function Scratch({ initial, cursor, readOnly, onReady, onChange, onQuit }
 
   useKeyboard(key => {
     if (key.ctrl && key.name === 'q') {
+      // A held ctrl+q repeats: only a fresh press may answer the ask.
+      if (key.repeated) return
       const why = onQuit(quitArmed.current)
       if (why !== undefined) {
         quitArmed.current = true

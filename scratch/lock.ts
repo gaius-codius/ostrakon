@@ -10,9 +10,8 @@ import { join } from 'node:path'
 export const LOCK = 'scratch.lock'
 const OWNER = 'owner'
 // A lock with no owner file is left by a crash between the mkdir and the owner write (microseconds);
-// after this long nobody can still be about to write it. A takeover's guard lasts milliseconds too.
+// after this long nobody can still be about to write it.
 export const OWNERLESS_MS = 60_000
-export const GUARD_MS = 10_000
 
 // A process on this machine: running, with its start time (a pid plus its start time names one
 // process for good, even once the pid is reused), confirmed gone, or undefined when it can't be told.
@@ -30,10 +29,18 @@ type Owner = { token: string; pid: number; host: string; started: string }
 const randomTag = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('')
 
 // `ps` as the mod asks it (plugin/hooks/register.tsx): procps exits 1 with no output for a pid that
-// doesn't exist; anything else is unknown. Async, killed after 2 s (§14.7's rule for helpers).
+// doesn't exist; anything else is unknown. Async, killed after 2 s (§14.7's rule for helpers). In
+// UTC and the C locale: `lstart` is printed in the caller's zone, so two windows started with
+// another TZ would read one live owner's start differently and take its lock.
 export const psLookup: Lookup = async pid => {
   try {
-    const ps = Bun.spawn(['ps', '-o', 'lstart=', '-p', String(pid)], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 2000 })
+    const ps = Bun.spawn(['ps', '-o', 'lstart=', '-p', String(pid)], {
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 2000,
+      env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' },
+    })
     const [out, err, code] = await Promise.all([new Response(ps.stdout).text(), new Response(ps.stderr).text(), ps.exited])
     const started = out.trim().replaceAll(/\s+/g, '-')
     if (code === 0 && started !== '') return { isRunning: true, started }
@@ -56,9 +63,9 @@ const readOwner = (path: string): Owner | undefined => {
   }
 }
 
-const ageOf = (path: string, now: number) => {
+const madeAt = (path: string) => {
   try {
-    return now - statSync(path).mtimeMs
+    return statSync(path).mtimeMs
   } catch {
     return undefined
   }
@@ -73,8 +80,8 @@ const clear = (path: string, why: string) => {
   } catch {
     return false
   }
-  rmSync(join(away, OWNER), { force: true })
   try {
+    rmSync(join(away, OWNER), { force: true })
     rmdirSync(away)
   } catch {}
   return true
@@ -85,8 +92,8 @@ const clear = (path: string, why: string) => {
 const abandonedAs = async (path: string, self: Me): Promise<string | undefined> => {
   const owner = readOwner(path)
   if (!owner) {
-    const age = ageOf(path, self.now())
-    return age !== undefined && age > OWNERLESS_MS ? `ownerless${Math.floor(self.now() - age)}` : undefined
+    const made = madeAt(path)
+    return made !== undefined && self.now() - made > OWNERLESS_MS ? `ownerless${made}` : undefined
   }
   // Another machine's processes can't be looked up from here (the folder may be synced).
   if (owner.host !== self.host) return undefined
@@ -105,8 +112,11 @@ const tryTake = (path: string, owner: string) => {
     throw e
   }
   try {
-    writeFileSync(join(path, OWNER), owner, { mode: 0o600 })
+    // Exclusive: a window stopped between its mkdir and this write, whose ownerless lock was taken
+    // over meanwhile, finds the new owner's file here and backs off rather than writing over it.
+    writeFileSync(join(path, OWNER), owner, { mode: 0o600, flag: 'wx' })
   } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false
     clear(path, 'unowned')
     throw e
   }
@@ -114,12 +124,12 @@ const tryTake = (path: string, owner: string) => {
 }
 
 // Clears an abandoned lock under a guard named after that very instance, so of two windows opening
-// at once only one clears it, and never a lock taken since. A guard a crash left behind is older
-// than any takeover takes, and is cleared first.
+// at once only one clears it, and never a lock taken since. The guard is a lock itself: one a
+// crash left behind is cleared as any abandoned lock is, once its owner is confirmed gone, never
+// by age, so a window that stalls mid-takeover keeps its guard.
 const takeOver = async (path: string, instance: string, owner: string, self: Me) => {
   const guard = `${path}.recovering-${instance}`
-  const age = ageOf(guard, self.now())
-  if (age !== undefined && age > GUARD_MS) clear(guard, 'stale')
+  if ((await abandonedAs(guard, self)) !== undefined) clear(guard, 'stale')
   if (!tryTake(guard, owner)) return
   try {
     if ((await abandonedAs(path, self)) === instance) clear(path, 'abandoned')
@@ -146,6 +156,8 @@ export const takeLock = async (dir: string, self: Me = me()): Promise<Taken> => 
     if (instance === undefined) break
     await takeOver(path, instance, owner, self)
   }
+  // Once more: the holder may have quit, or a takeover cleared the lock, since the last try.
+  if (tryTake(path, owner)) return { isOwner: true, release: () => release(path, token) }
   const holder = readOwner(path)
   return { isOwner: false, holder: { host: holder?.host ?? self.host, isHere: (holder?.host ?? self.host) === self.host } }
 }
@@ -153,6 +165,8 @@ export const takeLock = async (dir: string, self: Me = me()): Promise<Taken> => 
 // Gives the lock back if it's still ours. Synchronous: it runs on every exit path, `process.exit`
 // included.
 const release = (path: string, token: string) => {
-  if (readOwner(path)?.token !== token) return
-  clear(path, 'released')
+  try {
+    if (readOwner(path)?.token !== token) return
+    clear(path, 'released')
+  } catch {}
 }

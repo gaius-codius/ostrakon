@@ -1,12 +1,13 @@
 // Keeping the page on disk (SPEC §14.4, §14.5): autosave timing, a failing save and its retries,
 // edits from another editor (reload, or a conflict copy), and a read-only window. Real files in a
 // temp folder; the timers are fake, so time moves only when a test says.
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createKeeper, DELAY, type KeeperEvent, openPage, type Timers } from './keeper.ts'
+import * as page from './page.ts'
 import { PAGE, STATE } from './page.ts'
 
 const dirs: string[] = []
@@ -244,6 +245,99 @@ test('read-only: typing is never saved, quitting writes nothing (not even the cu
   outsideWrite(dir, 'theirs, saved by the owner')
   advance(DELAY.poll)
   expect(editor.value).toBe('theirs, saved by the owner')
+})
+
+test("a page with a byte-order mark, mixed endings or a lone CR isn't rewritten when nothing was typed", () => {
+  for (const raw of ['\uFEFFbom', 'a\r\nb\nc', 'a\rb']) {
+    const dir = temp()
+    writeFileSync(join(dir, PAGE), raw)
+    // The editor holds it as the textarea does.
+    const { keeper, editor, advance, disk } = setup({ dir })
+    editor.value = raw.replace(/^\uFEFF/, '').replaceAll(/\r\n?/g, '\n')
+    keeper.changed()
+    advance(DELAY.saveAtMost)
+    expect(keeper.finish()).toBeUndefined()
+    expect(disk()).toBe(raw)
+  }
+})
+
+test('a dirty save reads the disk even when size and mtime match ours: a sync tool can put an old mtime back', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'base')
+  const old = new Date(Date.now() - 60_000)
+  utimesSync(join(dir, PAGE), old, old)
+  const { type, advance, disk, copies } = setup({ dir })
+  type('!')
+  writeFileSync(join(dir, PAGE), 'edit')
+  utimesSync(join(dir, PAGE), old, old)
+  advance(DELAY.save)
+  expect(disk()).toBe('base!')
+  expect(copies()).toHaveLength(1)
+  expect(readFileSync(join(dir, copies()[0] ?? ''), 'utf8')).toBe('edit')
+})
+
+test("when theirs is copied but our write fails, retries don't copy it again", () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { keeper, type, advance, copies, events, disk } = setup({ dir })
+  keeper.watch()
+  type('!')
+  outsideWrite(dir, 'theirs')
+  // The copy goes in; the page's own write then fails (a full disk after the small copy).
+  const failing = spyOn(page, 'writePage').mockImplementation(() => {
+    throw new Error('ENOSPC: no space left on device')
+  })
+  try {
+    advance(DELAY.save + DELAY.retry * 3 + DELAY.poll * 4)
+    expect(copies()).toHaveLength(1)
+    expect(events.filter(e => e.kind === 'conflict')).toHaveLength(1)
+    expect(events.filter(e => e.kind === 'failed').length).toBeGreaterThanOrEqual(3)
+  } finally {
+    failing.mockRestore()
+  }
+  advance(DELAY.retry)
+  expect(disk()).toBe('ours!')
+  expect(copies()).toHaveLength(1)
+})
+
+test('a writer that replaces ours between the rename and the read-back is copied aside before quitting', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { keeper, type, copies, disk } = setup({ dir })
+  type('!')
+  const real = page.writePage
+  let clashes = 1
+  const spy = spyOn(page, 'writePage').mockImplementation((d, text) => {
+    real(d, text)
+    // Another editor's save lands just after ours, once.
+    if (clashes-- > 0) writeFileSync(join(dir, PAGE), 'their late save')
+  })
+  try {
+    expect(keeper.finish()).toBeUndefined()
+  } finally {
+    spy.mockRestore()
+  }
+  expect(disk()).toBe('ours!')
+  expect(copies()).toHaveLength(1)
+  expect(readFileSync(join(dir, copies()[0] ?? ''), 'utf8')).toBe('their late save')
+})
+
+test('a page that keeps changing under every save is a failed save, so quitting asks', () => {
+  const dir = temp()
+  writeFileSync(join(dir, PAGE), 'ours')
+  const { keeper, type } = setup({ dir })
+  type('!')
+  const real = page.writePage
+  let n = 0
+  const spy = spyOn(page, 'writePage').mockImplementation((d, text) => {
+    real(d, text)
+    writeFileSync(join(dir, PAGE), `their save ${n++}`)
+  })
+  try {
+    expect(keeper.finish()).toMatch(/kept changing/)
+  } finally {
+    spy.mockRestore()
+  }
 })
 
 test('stop leaves no timer running', () => {

@@ -1,10 +1,10 @@
 // Opens the page in the terminal and runs it until ctrl+q or a signal. Imported only once the
 // platform check has passed (main.ts).
 //
-// Every way out (ctrl+q, SIGINT, SIGTERM, SIGHUP, SIGQUIT) goes through `exit`: save, give the lock
-// back, restore the terminal, exit 0 (SPEC §14.4). SIGKILL can't be caught.
+// Every way out (ctrl+q, SIGINT, SIGTERM, SIGHUP, SIGQUIT and the rest below) goes through `exit`:
+// save, give the lock back, restore the terminal, exit 0 (SPEC §14.4). SIGKILL can't be caught.
 
-import { createCliRenderer } from '@opentui/core'
+import { type CliRenderer, createCliRenderer } from '@opentui/core'
 import { createRoot } from '@opentui/react'
 
 import { STATUS, Scratch } from './app.tsx'
@@ -12,14 +12,49 @@ import { createKeeper, type Editor, type KeeperEvent, type Opened, openPage } fr
 import { takeLock } from './lock.ts'
 import { forEditor, readCursor, scratchDir } from './page.ts'
 
-// The signals that save and quit. OpenTUI's own handler for them only tears the screen down, before
-// any of ours could read the page, so it keeps only the others.
-const QUIT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const
-const OPENTUI_SIGNALS: NodeJS.Signals[] = ['SIGABRT', 'SIGPIPE', 'SIGBUS']
+// The signals that save and quit: OpenTUI's list. Its own handler only tears the screen down,
+// before any of ours could read the page, and doesn't exit, so the poll would keep a window with
+// no screen holding the lock: the scratchpad takes them all from it.
+const QUIT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGABRT', 'SIGPIPE', 'SIGBUS'] as const
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export const run = async (env: Record<string, string | undefined>, home: string) => {
+  // Set up before anything else, so a signal at any point from here (taking the lock, setting the
+  // terminal up) still saves what there is, gives the lock back and restores the terminal.
+  let finish = (): string | undefined => undefined
+  let release = () => {}
+  let renderer: CliRenderer | undefined
+  let unmount = () => {}
+  let exiting = false
+  const exit = () => {
+    if (exiting) return
+    exiting = true
+    release()
+    // Puts the terminal back: the normal screen, the mouse off, the cursor shown. OpenTUI's exit
+    // handler finishes the restore. Awaiting `renderer.closed` before exiting, as its docs suggest,
+    // left the next `ostrakon scratch` in the same tmux pane drawing nothing (0.8.4, seen in
+    // tools/screens/scratch.sh), so it exits at once. After SIGHUP there's no terminal left to
+    // restore; the page is saved by then.
+    try {
+      unmount()
+      renderer?.destroy()
+    } catch {}
+    process.exit(0)
+  }
+  // A signal can't ask: it saves if it can and quits either way.
+  for (const signal of QUIT_SIGNALS) {
+    process.on(signal, () => {
+      try {
+        finish()
+      } finally {
+        exit()
+      }
+    })
+  }
+  // A backstop: whatever ends the process gives the lock back.
+  process.on('exit', () => release())
+
   const dir = scratchDir(env, home)
   let opened: Opened
   try {
@@ -30,7 +65,6 @@ export const run = async (env: Record<string, string | undefined>, home: string)
   }
   // Never waits: a page another window holds opens read-only at once.
   let readOnly: string | undefined
-  let release = () => {}
   try {
     const taken = await takeLock(dir)
     if (taken.isOwner) release = taken.release
@@ -38,9 +72,6 @@ export const run = async (env: Record<string, string | undefined>, home: string)
   } catch (e) {
     readOnly = STATUS.readOnlyNoLock(message(e))
   }
-  // A backstop: whatever ends the process from here on gives the lock back.
-  process.on('exit', () => release())
-
   const text = forEditor(opened.raw ?? '')
   // The textarea, once it's mounted; the keeper reads the page through it.
   let editor: Editor | undefined
@@ -57,43 +88,23 @@ export const run = async (env: Record<string, string | undefined>, home: string)
     },
   })
 
-  // The mouse is on so a drag selects in the page (SPEC §14.7). ctrl+c never quits.
-  const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, exitSignals: OPENTUI_SIGNALS })
-  const root = createRoot(renderer)
-  let exiting = false
-  const exit = () => {
-    if (exiting) return
-    exiting = true
+  finish = () => {
     keeper.stop()
-    release()
-    // Puts the terminal back: the normal screen, the mouse off, the cursor shown. OpenTUI's exit
-    // handler finishes the restore. Awaiting `renderer.closed` before exiting, as its docs suggest,
-    // left the next `ostrakon scratch` in the same tmux pane drawing nothing (0.8.4, seen in
-    // tools/screens/scratch.sh), so it exits at once. After SIGHUP there's no terminal left to
-    // restore; the page is saved by then.
-    try {
-      root.unmount()
-      renderer.destroy()
-    } catch {}
-    process.exit(0)
+    return keeper.finish()
   }
+
+  // The mouse is on so a drag selects in the page (SPEC §14.7). ctrl+c never quits.
+  renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, exitSignals: [] })
+  const root = createRoot(renderer)
+  unmount = () => root.unmount()
   const quit = (force: boolean) => {
     if (!force) {
       const why = keeper.finish()
       if (why !== undefined) return why
     }
+    keeper.stop()
     exit()
     return undefined
-  }
-  // A signal can't ask: it saves if it can and quits either way.
-  for (const signal of QUIT_SIGNALS) {
-    process.on(signal, () => {
-      try {
-        keeper.finish()
-      } finally {
-        exit()
-      }
-    })
   }
 
   root.render(

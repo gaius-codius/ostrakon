@@ -102,8 +102,10 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
 
   // Writes the editor's text if it has unsaved changes, after checking the disk: another editor's
   // version is reloaded when we have nothing unsaved, and copied aside before ours goes over it
-  // when we do. True when the page on disk now holds what the editor does.
-  const save = (): boolean => {
+  // when we do. True when the page on disk now holds what the editor does. `again`: a writer that
+  // replaced ours between the rename and the read-back gets one more round at once, which copies
+  // theirs aside; a second such clash is a failed save, so quitting asks rather than losing either.
+  const save = (again = true): boolean => {
     cancel('save')
     cancel('saveAtMost')
     if (readOnly) return true
@@ -111,7 +113,9 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
     try {
       let copy: string | undefined
       const current = statPage(dir)
-      if (mayHaveChanged(current)) {
+      // Before writing over the page, its content is read whatever its stamp says: a sync tool can
+      // put back an older mtime.
+      if (text !== base || mayHaveChanged(current)) {
         const theirs = readPageIfThere(dir)
         if (theirs === undefined) {
           stamp = undefined
@@ -123,29 +127,31 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
           return true
         } else {
           copy = writeConflictCopy(dir, theirs, now())
+          // Theirs is safe in the copy: a retry after a failed write below doesn't copy it again.
+          raw = theirs
+          stamp = current
+          report({ kind: 'conflict', copy })
         }
       }
       if (text !== base) {
         const page = forDisk(text, raw)
         writePage(dir, page)
-        raw = page
         const written = statPage(dir)
-        // Another writer between our rename and the stat: the page stays unsaved, so the next save
-        // copies their version aside rather than dropping either.
-        if (readPageIfThere(dir) === page) {
-          base = text
-          stamp = written
-        } else {
+        if (readPageIfThere(dir) !== page) {
+          raw = page
           stamp = undefined
-          start('save', DELAY.save, save)
+          if (again) return save(false)
+          throw new Error('the page kept changing on disk while saving')
         }
+        raw = page
+        base = text
+        stamp = written
         try {
           writeCursor(dir, editor.cursor())
         } catch {
           // The cursor isn't text: a failed write of it loses nothing.
         }
       }
-      if (copy) report({ kind: 'conflict', copy })
       if (failing !== undefined) {
         failing = undefined
         cancel('retry')
@@ -179,7 +185,8 @@ export const createKeeper = ({ dir, opened, editor, readOnly, report, timers = r
         return
       }
       if (readOnly || editor.text() === base) reload(theirs, current)
-      else save()
+      // While saves fail, the retry has it: each poll trying again would only fail again.
+      else if (failing === undefined) save()
     } catch {
       // Unreadable for now (a permission change mid-edit): the next save reports it.
     } finally {

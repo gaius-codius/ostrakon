@@ -112,14 +112,38 @@ test('a page that is a symlink is saved where it points, and stays a link', () =
   expect(readPage(dir)).toBe('new')
 })
 
-test('CRLF endings come back as they were; mixed or LF pages are left as they are', () => {
+test('the editor holds \\n alone, as the textarea does; CRLF throughout and a byte-order mark come back on disk', () => {
   const crlf = 'a\r\nb\r\n'
   expect(forEditor(crlf)).toBe('a\nb\n')
   expect(forDisk('a\nb\nc\n', crlf)).toBe('a\r\nb\r\nc\r\n')
   expect(forDisk(forEditor(crlf), crlf)).toBe(crlf)
-  // Mixed endings aren't a CRLF page: taken as they come.
-  expect(forEditor('a\r\nb\n')).toBe('a\r\nb\n')
+  // Mixed endings and a lone CR: the textarea makes them \n, and so does the page once written.
+  expect(forEditor('a\r\nb\n')).toBe('a\nb\n')
+  expect(forEditor('a\rb')).toBe('a\nb')
   expect(forDisk('a\nb', 'a\r\nb\n')).toBe('a\nb')
+  expect(forDisk('a\nb', 'a\r\nb\rc')).toBe('a\nb')
+  // A byte-order mark is dropped for the editor and kept on disk.
+  expect(forEditor('\uFEFFbom')).toBe('bom')
+  expect(forDisk('bom!', '\uFEFFbom')).toBe('\uFEFFbom!')
+})
+
+test('a symlinked page whose file is gone is written where the link points, and stays a link', () => {
+  const dir = temp()
+  const vault = join(temp(), 'vault.md')
+  symlinkSync(vault, join(dir, PAGE))
+  writePage(dir, 'back')
+  expect(lstatSync(join(dir, PAGE)).isSymbolicLink()).toBe(true)
+  expect(readFileSync(vault, 'utf8')).toBe('back')
+})
+
+test("a symlinked page's conflict copy goes next to the file it points to, named by its path", () => {
+  const dir = temp()
+  const vaultDir = temp()
+  writeFileSync(join(vaultDir, 'inbox.md'), 'x')
+  symlinkSync(join(vaultDir, 'inbox.md'), join(dir, PAGE))
+  const at = new Date('2026-11-30T14:15:02Z')
+  expect(writeConflictCopy(dir, 'theirs', at)).toBe(join(vaultDir, 'scratch.20261130T141502Z.md'))
+  expect(readFileSync(join(vaultDir, 'scratch.20261130T141502Z.md'), 'utf8')).toBe('theirs')
 })
 
 test("a missing page reads as undefined and has no stamp; one that's there has its size", () => {

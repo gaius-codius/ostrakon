@@ -298,6 +298,40 @@ test('a save that fails on ctrl+q says so and keeps the page open; ctrl+q again 
   expect(forced).toEqual([false, true])
 })
 
+test('a held ctrl+q (a key repeat) never answers the ask', async () => {
+  const forced: boolean[] = []
+  const { t } = await open('keep me', {
+    width: 80,
+    kitty: true,
+    onQuit: (_, force) => {
+      forced.push(force)
+      return 'ENOSPC'
+    },
+  })
+  // kitty: ctrl+q pressed, then repeated twice.
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[113;5u'))
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[113;5:2u'))
+  t.renderer.stdin.emit('data', Buffer.from('\x1b[113;5:2u'))
+  await settle(t)
+  expect(forced).toEqual([false])
+})
+
+test('news from the keeper replaces the ask, and the next ctrl+q saves rather than quitting unsaved', async () => {
+  const forced: boolean[] = []
+  const { t, keys, ready } = await open('keep me', {
+    width: 80,
+    onQuit: (_, force) => {
+      forced.push(force)
+      return 'ENOSPC'
+    },
+  })
+  keys.pressKey('q', { ctrl: true })
+  ready.show?.({ kind: 'failed', why: 'ENOSPC' })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(forced).toEqual([false, false])
+})
+
 test('the quit ask stays in view on a narrow window, whatever the reason', async () => {
   const { t, keys } = await open('keep me', {
     width: 50,

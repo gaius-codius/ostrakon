@@ -133,8 +133,10 @@ for sig in TERM HUP INT; do
   wait_for 'ctrl+q quit' >/dev/null
   T send-keys -t s -l "before SIG$sig"
   wait_for "before SIG$sig" >/dev/null
-  # At once, well inside the 500 ms autosave: only the signal's save can have written it.
-  kill -s "$sig" "$(scratch_pid)"
+  # At once, well inside the 500 ms autosave, and checked: only the signal's save can write it.
+  pid=$(scratch_pid)
+  [ -z "$(page)" ] || fail "autosave wrote the page before SIG$sig was sent, so this run proves nothing; run it again"
+  kill -s "$sig" "$pid"
   wait_for 'sh>' >/dev/null
   sleep 0.2
   [ "$(page)" = "before SIG$sig" ] || fail "SIG$sig didn't save: $(page)"

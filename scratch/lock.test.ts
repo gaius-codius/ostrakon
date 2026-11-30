@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { GUARD_MS, LOCK, type Lookup, type Me, OWNERLESS_MS, type ProcessState, psLookup, takeLock } from './lock.ts'
+import { LOCK, type Lookup, type Me, OWNERLESS_MS, type ProcessState, psLookup, takeLock } from './lock.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -123,19 +123,46 @@ test('two windows opening at once over a dead lock: exactly one takes it', async
   }
 })
 
-test('a takeover guard a crash left behind is cleared once it is old', async () => {
+test('a takeover guard is cleared once its owner is gone, never while it lives, however old', async () => {
   const dir = temp()
   await takeLock(dir, self(10, world({ 10: { isRunning: true, started: 'a' } })))
   const token = ownerFile(dir).split(' ')[0]
   const guard = join(dir, `${LOCK}.recovering-${token}`)
   mkdirSync(guard)
-  const lookup = world({ 10: { isRunning: false }, 11: { isRunning: true, started: 'b' } })
-  // A fresh guard: another window is taking over right now.
-  expect((await takeLock(dir, self(11, lookup))).isOwner).toBe(false)
-  const old = (Date.now() - GUARD_MS - 5000) / 1000
+  writeFileSync(join(guard, 'owner'), 'guardtoken0 20 here g\n')
+  const old = (Date.now() - 3_600_000) / 1000
   utimesSync(guard, old, old)
-  expect((await takeLock(dir, self(11, lookup))).isOwner).toBe(true)
+  // The guard's owner (20) is alive and stalled mid-takeover: hands off, however old the guard.
+  const stalled = world({ 10: { isRunning: false }, 11: { isRunning: true, started: 'b' }, 20: { isRunning: true, started: 'g' } })
+  expect((await takeLock(dir, self(11, stalled))).isOwner).toBe(false)
+  // It crashed: its guard is cleared, and the dead lock taken over.
+  const crashed = world({ 10: { isRunning: false }, 11: { isRunning: true, started: 'b' }, 20: { isRunning: false } })
+  expect((await takeLock(dir, self(11, crashed))).isOwner).toBe(true)
   expect(leftovers(dir)).toEqual([])
+})
+
+test('a window stopped between its mkdir and its owner write backs off once its lock was taken over', async () => {
+  const dir = temp()
+  // B took the ownerless lock over and wrote its owner; A, resuming, finds the file there.
+  mkdirSync(join(dir, LOCK))
+  writeFileSync(join(dir, LOCK, 'owner'), 'btoken000000 11 here b\n')
+  const a = await takeLock(dir, self(10, world({ 10: { isRunning: true, started: 'a' }, 11: { isRunning: true, started: 'b' } })))
+  expect(a.isOwner).toBe(false)
+  expect(ownerFile(dir)).toBe('btoken000000 11 here b\n')
+})
+
+test("psLookup reads start times in UTC, so a TZ in the caller can't make a live owner look reused", async () => {
+  const before = process.env.TZ
+  try {
+    process.env.TZ = 'Pacific/Auckland'
+    const there = await psLookup(process.pid)
+    process.env.TZ = 'UTC'
+    const here = await psLookup(process.pid)
+    expect(there).toEqual(here)
+  } finally {
+    if (before === undefined) delete process.env.TZ
+    else process.env.TZ = before
+  }
 })
 
 test('release leaves a lock that is no longer ours', async () => {
