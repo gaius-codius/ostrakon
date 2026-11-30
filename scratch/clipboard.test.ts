@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { copyTools, createCopy } from './clipboard.ts'
-import { cleanUp, fakeTool, hanging, lingering, pids } from './fake-tools.ts'
+import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { runHelper } from './helper.ts'
 
 afterEach(cleanUp)
@@ -25,7 +25,7 @@ test('a helper that leaves a child holding stdout open is done when it exits, no
   expect(await runHelper(['wl-copy'], 'copied text', { PATH: dir })).toBeUndefined()
   expect(performance.now() - started).toBeLessThan(1000)
   expect(readFileSync(join(dir, 'got'), 'utf8')).toBe('copied text')
-  pids.push(Number(readFileSync(join(dir, 'child'), 'utf8')))
+  leftBehind(dir)
 })
 
 test('a helper that never exits is killed after the time given, and says so', async () => {
@@ -72,4 +72,46 @@ test("a copy fails with the clipboard tool's reason; a missing tool is fine when
   expect(await copy(false, 'wl-copy not found')).toBe('wl-copy not found')
   expect(await copy(true, 'unused', {} as { WAYLAND_DISPLAY: string })).toBeUndefined()
   expect(await copy(false, 'unused', {} as { WAYLAND_DISPLAY: string })).toBe("no clipboard tool here, and the terminal doesn't take OSC 52")
+})
+
+test('copies run one at a time: a slow older copy never lands after a newer one', async () => {
+  const landed: string[] = []
+  const copy = createCopy({
+    env: { DISPLAY: ':0' },
+    platform: 'linux',
+    osc: () => false,
+    run: async (_cmd, text) => {
+      await Bun.sleep(text === 'older' ? 50 : 0)
+      landed.push(text)
+      return undefined
+    },
+  })
+  await Promise.all([copy('older'), copy('newer')])
+  expect(landed).toEqual(['older', 'newer'])
+})
+
+test('OSC 52 that throws is a copy that went nowhere, not a crash', async () => {
+  const copy = createCopy({
+    env: {},
+    platform: 'linux',
+    osc: () => {
+      throw new Error('closed')
+    },
+  })
+  expect(await copy('x')).toBe("no clipboard tool here, and the terminal doesn't take OSC 52")
+})
+
+test('on Wayland without wl-copy, xclip copies when XWayland is there', async () => {
+  const runs: string[][] = []
+  const copy = createCopy({
+    env: { WAYLAND_DISPLAY: 'w', DISPLAY: ':0' },
+    platform: 'linux',
+    osc: () => false,
+    run: async cmd => {
+      runs.push(cmd)
+      return cmd[0] === 'wl-copy' ? 'wl-copy not found' : undefined
+    },
+  })
+  expect(await copy('x')).toBeUndefined()
+  expect(runs.at(-1)).toEqual(['xclip', '-selection', 'clipboard'])
 })

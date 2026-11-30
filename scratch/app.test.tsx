@@ -8,7 +8,7 @@ import { testRender } from '@opentui/react/test-utils'
 
 import { keepLine, Scratch, STATUS } from './app.tsx'
 import { type Copy, createCopy } from './clipboard.ts'
-import { cleanUp, fakeTool, hanging, lingering, pids } from './fake-tools.ts'
+import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { PAUSE_MS } from './history.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
 
@@ -446,8 +446,7 @@ test('keepLine: the same line and column, the column cut to the line, else the e
   expect(keepLine('', 0, 'new')).toBe(0)
 })
 
-// The status line, the window's last row. Typing below leaves a millisecond between keys, as a
-// person does: the page reads the text after each key, and keys sent in one go are one change.
+// The status line, the window's last row.
 const statusLine = (t: Setup) => t.captureCharFrame().split('\n').at(-2) ?? ''
 
 test('ctrl+z takes back a word at a time; ctrl+y puts them back with the cursor at the end', async () => {
@@ -644,7 +643,7 @@ test('a wl-copy that leaves a child holding stdout open: the page keeps taking k
   expect(area().plainText).toBe('A beta')
   await statusBecomes(t, STATUS.copied(6), 1000)
   expect(readFileSync(join(dir, 'got'), 'utf8')).toBe('alpha ')
-  pids.push(Number(readFileSync(join(dir, 'child'), 'utf8')))
+  leftBehind(dir)
 })
 
 test('a wl-copy that never exits is killed after 2 s, and the status line says the copy failed', async () => {
@@ -662,3 +661,75 @@ test('a wl-copy that never exits is killed after 2 s, and the status line says t
   await Bun.sleep(50)
   expect(() => process.kill(pid, 0)).toThrow()
 }, 5000)
+
+test('words that arrive in one read still undo a word at a time', async () => {
+  const { t, area } = await open()
+  t.renderer.stdin.emit('data', Buffer.from('call the plumber'))
+  await settle(t)
+  t.renderer.stdin.emit('data', Buffer.from('\x1a'))
+  await settle(t)
+  expect(area().plainText).toBe('call the ')
+})
+
+test('typing over a mouse selection replaces all of it', async () => {
+  const { t, keys, area } = await open('alpha beta', { width: 60 })
+  await t.mockMouse.drag(0, 0, 4, 0)
+  await settle(t)
+  await keys.typeText('X')
+  await settle(t)
+  expect(area().plainText).toBe('X beta')
+})
+
+test("OpenTUI's own history stays empty: the page's is the only one", async () => {
+  const { t, keys, area } = await open()
+  await keys.typeText('some words here', 1)
+  await settle(t)
+  expect(area().editBuffer.canUndo()).toBe(false)
+})
+
+test("a copy's result clears the quit ask, so the next ctrl+q saves rather than quitting unsaved", async () => {
+  let release = (_: string | undefined) => {}
+  const forces: boolean[] = []
+  const { t, keys } = await open('alpha beta', {
+    width: 80,
+    copy: () => new Promise(resolve => (release = resolve)),
+    onQuit: (_, force) => {
+      forces.push(force)
+      return 'disk full'
+    },
+  })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('c', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  release(undefined)
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.copied(6))
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(forces).toEqual([false, false])
+})
+
+test("only the latest copy's result reaches the status line", async () => {
+  const pending: ((why: string | undefined) => void)[] = []
+  const { t, keys } = await open('alpha beta', { width: 80, copy: () => new Promise(resolve => pending.push(resolve)) })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('c', { ctrl: true })
+  keys.pressKey('c', { ctrl: true })
+  pending[1]?.(undefined)
+  await settle(t)
+  pending[0]?.('wl-copy exited 1')
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.copied(6))
+})
+
+test('a cut whose copy fails after more typing says the copy failed, not that one ctrl+z brings it back', async () => {
+  let release = (_: string | undefined) => {}
+  const { t, keys } = await open('alpha beta', { width: 80, copy: () => new Promise(resolve => (release = resolve)) })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  await keys.typeText('X', 1)
+  release('wl-copy exited 1')
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.copyFailed('wl-copy exited 1'))
+})

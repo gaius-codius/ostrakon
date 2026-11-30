@@ -12,6 +12,7 @@ import { createRoot } from '@opentui/react'
 
 import { STATUS, Scratch } from './app.tsx'
 import { createCopy } from './clipboard.ts'
+import { killHelpers } from './helper.ts'
 import { createKeeper, type Editor, type KeeperEvent, type Opened, openPage } from './keeper.ts'
 import { takeLock } from './lock.ts'
 import { forEditor, readCursor, STATE, scratchDir } from './page.ts'
@@ -35,6 +36,7 @@ export const run = async (env: Record<string, string | undefined>, home: string)
     if (exiting) return
     exiting = true
     release()
+    killHelpers()
     // Puts the terminal back: the normal screen, the mouse off, the cursor shown. OpenTUI's exit
     // handler finishes the restore. Awaiting `renderer.closed` before exiting, as its docs suggest,
     // left the next `ostrakon scratch` in the same tmux pane drawing nothing (0.8.4, seen in

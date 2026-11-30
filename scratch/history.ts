@@ -11,15 +11,19 @@ export const MAX_STEPS = 500
 export type Step = { at: number; removed: string; inserted: string; cursorBefore: number; cursorAfter: number }
 type Kind = 'insert' | 'delete' | 'replace'
 
-// The change from `a` to `b`. Where the change is ambiguous ("hello" to "helllo"), it's put where
-// the cursor that ended at `cursor` made it, so a typed letter is seen at the cursor.
+// The smallest change from `a` to `b`. Where it could sit in more than one place ("hello" to
+// "helllo"), it's put where the cursor that ended at `cursor` made it, so a typed letter is seen at
+// the cursor. The cursor only breaks that tie: a change far from it stays small.
 export const diffOf = (a: string, b: string, cursor = b.length) => {
-  const grown = Math.max(0, b.length - a.length)
-  const most = Math.max(0, Math.min(a.length, b.length, cursor - grown))
-  let p = 0
-  while (p < most && a[p] === b[p]) p++
-  let s = 0
-  while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++
+  const shorter = Math.min(a.length, b.length)
+  let prefix = 0
+  while (prefix < shorter && a[prefix] === b[prefix]) prefix++
+  let suffix = 0
+  while (suffix < shorter && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++
+  let p = prefix
+  // Prefix and suffix overlap: the change can start anywhere from shorter - suffix to prefix.
+  if (prefix + suffix >= shorter) p = Math.max(shorter - suffix, Math.min(prefix, cursor - Math.max(0, b.length - a.length)))
+  const s = Math.min(suffix, shorter - p)
   return { at: p, removed: a.slice(p, a.length - s), inserted: b.slice(p, b.length - s) }
 }
 
@@ -40,6 +44,8 @@ export const createHistory = (initial: string, cursor = 0, now: () => number = D
   let lastCursor = cursor
   let lastAt = Number.NEGATIVE_INFINITY
   let openKind: Kind | undefined
+  // Counts every change, undo and redo, so a caller can tell whether anything came after a step.
+  let version = 0
   const undos: Step[] = []
   let redos: Step[] = []
 
@@ -59,15 +65,23 @@ export const createHistory = (initial: string, cursor = 0, now: () => number = D
     lastCursor = baseCursor = at
     lastAt = Number.NEGATIVE_INFINITY
     openKind = undefined
+    version++
     return { text, cursor: at }
   }
 
   return {
-    // A change the textarea reported, with the cursor after it. `alone` makes it a step of its own
-    // (a paste, a cut, another editor's version).
+    // The text and cursor as they are now, after an edit or not. `alone` makes an edit a step of its
+    // own (a paste, a cut, another editor's version).
     change(text: string, at: number, alone = false) {
-      // setText reports its change afterwards: the text an undo put back is no new edit.
-      if (text === last) return
+      // setText reports its change afterwards: the text an undo put back is no new edit. The same
+      // text with the cursor elsewhere is a jump (an arrow, a click): the next edit starts a step.
+      if (text === last) {
+        if (at !== lastCursor) {
+          seal()
+          lastCursor = baseCursor = at
+        }
+        return
+      }
       const d = diffOf(last, text, at)
       const kind: Kind = d.removed === '' ? 'insert' : d.inserted === '' ? 'delete' : 'replace'
       // Typing goes on at the cursor; backspace ends there, delete starts there.
@@ -81,6 +95,7 @@ export const createHistory = (initial: string, cursor = 0, now: () => number = D
       lastAt = t
       openKind = kind
       redos = []
+      version++
       if (alone || kind === 'replace' || (kind === 'insert' && d.inserted.length === 1 && /\s/.test(d.inserted))) seal()
     },
     // The text before the last step, or undefined when there's none.
@@ -100,6 +115,9 @@ export const createHistory = (initial: string, cursor = 0, now: () => number = D
     // How many steps undo can take, and how many characters the history holds.
     get steps() {
       return undos.length + (base === last ? 0 : 1)
+    },
+    get version() {
+      return version
     },
     get held() {
       return [...undos, ...redos].reduce((sum, step) => sum + step.removed.length + step.inserted.length, 0)

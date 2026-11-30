@@ -4,7 +4,16 @@
 // (clipboard.ts) are the page's own: OpenTUI's textarea can't group undo steps, and the terminal
 // never sees a selection while the page has the mouse.
 
-import { defaultTextareaKeyBindings, type KeyBinding, KeyEvent, type PasteEvent, RGBA, type TextareaRenderable, TextAttributes } from '@opentui/core'
+import {
+  defaultTextareaKeyBindings,
+  type KeyBinding,
+  KeyEvent,
+  type MouseEvent,
+  type PasteEvent,
+  RGBA,
+  type TextareaRenderable,
+  TextAttributes,
+} from '@opentui/core'
 import { useKeyboard } from '@opentui/react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -141,15 +150,19 @@ export type ScratchProps = {
 
 export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onReady, onChange, onQuit }: ScratchProps) {
   const area = useRef<TextareaRenderable>(null)
-  const history = useRef(createHistory(initial, cursor, now)).current
-  // Hands the text as it is now to the history. The textarea reports changes late, several keys'
-  // worth at once, so the page reads the text itself straight after each key and paste, and before
-  // anything that changes the text or reads the history. Reading it again changes nothing.
+  const [history] = useState(() => createHistory(initial, cursor, now))
+  // Hands the text and cursor as they are now to the history. The textarea reports changes late,
+  // several keys' worth at once, so the page hands each key and paste to the textarea itself and
+  // reads the text before and after it, and before anything else that changes the text. Reading
+  // it again changes nothing.
   const record = (alone = false) => {
     const a = area.current
-
     if (a) history.change(a.plainText, cursorIndex(a), alone)
   }
+  // OpenTUI keeps a history of its own for every edit, which nothing here reads: drop it.
+  const forgetNative = () => area.current?.editBuffer.clearHistory()
+  // Only the latest copy's result reaches the status line.
+  const copies = useRef(0)
   const [help, setHelp] = useState(false)
   // Read by the key handler: two keys in one read both arrive before React draws the first's change.
   const helpShown = useRef(false)
@@ -187,11 +200,18 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onRead
     if (cutting) {
       record()
       a.deleteSelection()
+      forgetNative()
       record(true)
     }
+    const cutAt = history.version
+    const nth = ++copies.current
     void copy(text).then(why => {
+      if (nth !== copies.current) return
+      // News replaces the quit ask, as the keeper's does, so ctrl+q no longer quits unsaved.
+      quitArmed.current = false
       if (why === undefined) say({ text: cutting ? STATUS.cut(count(text)) : STATUS.copied(count(text)), tone: 'note' }, true)
-      else say({ text: cutting ? STATUS.cutFailed(why) : STATUS.copyFailed(why), tone: 'problem' }, false)
+      // ctrl+z puts the cut back only while nothing has come after it.
+      else say({ text: cutting && history.version === cutAt ? STATUS.cutFailed(why) : STATUS.copyFailed(why), tone: 'problem' }, false)
     })
   }
 
@@ -276,8 +296,9 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onRead
         // reads the occupancy when the selection is read, so it stays `cell` from a mouse press
         // until the next key that reaches the textarea.
         selectionOccupancy='boundary'
-        onMouseDown={() => {
-          if (area.current) area.current.selectionOccupancy = 'cell'
+        onMouseDown={(event: MouseEvent) => {
+          // Only the left button selects.
+          if (area.current && event.button === 0) area.current.selectionOccupancy = 'cell'
         }}
         keyBindings={KEY_BINDINGS}
         onContentChange={() => {
@@ -285,16 +306,25 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, now, onRead
           onChange?.()
         }}
         onKeyDown={(key: KeyEvent) => {
-          if (area.current) area.current.selectionOccupancy = 'boundary'
-          if (readOnly && !isMove(key)) return key.preventDefault()
-          // After the textarea has handled the key.
-          queueMicrotask(() => record())
+          const a = area.current
+          key.preventDefault()
+          if (!a || (readOnly && !isMove(key))) return
+          record()
+          a.handleKeyPress(key)
+          forgetNative()
+          record()
+          // After the key, so typing over a mouse selection replaces all of it.
+          a.selectionOccupancy = 'boundary'
         }}
         onPaste={(event: PasteEvent) => {
-          if (readOnly) return event.preventDefault()
+          const a = area.current
+          event.preventDefault()
+          if (!a || readOnly) return
           // A paste is a step of its own: the typing before it closes first.
           record()
-          queueMicrotask(() => record(true))
+          a.handlePaste(event)
+          forgetNative()
+          record(true)
         }}
         // Its height is the window's, not its text's: a long page would push the status line off.
         style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: 0 }}

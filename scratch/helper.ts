@@ -7,6 +7,12 @@ export const HELPER_MS = 2000
 
 export type Env = Record<string, string | undefined>
 
+// Helpers still running, killed on exit so none outlives its 2 s.
+const running = new Set<ReturnType<typeof Bun.spawn>>()
+export const killHelpers = () => {
+  for (const proc of running) proc.kill('SIGKILL')
+}
+
 // Undefined when it ran and exited 0, else why not.
 export const runHelper = async (cmd: string[], input: string, env: Env, ms = HELPER_MS): Promise<string | undefined> => {
   const [name = '', ...args] = cmd
@@ -18,12 +24,14 @@ export const runHelper = async (cmd: string[], input: string, env: Env, ms = HEL
   } catch (e) {
     return `${name}: ${e instanceof Error ? e.message : String(e)}`
   }
+  running.add(proc)
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>(resolve => {
     timer = setTimeout(() => resolve('late'), ms)
   })
   const code = await Promise.race([proc.exited, late])
   clearTimeout(timer)
+  running.delete(proc)
   if (code === 'late') {
     proc.kill('SIGKILL')
     return `${name} didn't finish in ${ms / 1000} s`

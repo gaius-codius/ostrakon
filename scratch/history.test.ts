@@ -129,6 +129,24 @@ test('typing the letter before the cursor again stays one step (the change is se
   expect(p.text).toBe('hello')
 })
 
+test('deleting, moving the cursor, then deleting again is two steps', () => {
+  const p = page('abcdef', 5)
+  p.backspace()
+  p.moveTo(5)
+  p.history.change(p.text, p.at)
+  p.backspace()
+  expect(p.text).toBe('abcd')
+  p.undo()
+  expect(p.text).toBe('abcdf')
+})
+
+test("another editor's change far from the cursor is kept as a small step", () => {
+  const big = 'y'.repeat(100_000)
+  const p = page(`${big}a`, 0)
+  p.history.change(`${big}b`, 0, true)
+  expect(p.history.held).toBe(2)
+})
+
 test('typing after an undo clears redo', () => {
   const p = page()
   p.type('one two')
@@ -188,4 +206,6 @@ test('diffOf finds the change, and puts an ambiguous one at the cursor', () => {
   expect(diffOf('hello', 'helllo', 3)).toEqual({ at: 2, removed: '', inserted: 'l' })
   expect(diffOf('abba', 'aba', 2)).toEqual({ at: 2, removed: 'b', inserted: '' })
   expect(diffOf('one two', 'one 2')).toEqual({ at: 4, removed: 'two', inserted: '2' })
+  expect(diffOf('abcz', 'abcy', 0)).toEqual({ at: 3, removed: 'z', inserted: 'y' })
+  expect(diffOf('aaa', 'aaaa', 1)).toEqual({ at: 0, removed: '', inserted: 'a' })
 })
