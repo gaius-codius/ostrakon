@@ -561,6 +561,19 @@ test('Save on a new note over 64 KB keeps it in the field, says it is too long, 
   await page.locator('#close-capture').tap()
 })
 
+test('Retry on a refused note over 64 KB says it is too long and queues nothing', async t => {
+  const refusedPage = await pageWith(devices['iPhone 15'])
+  t.after(() => refusedPage.context().close())
+  const item = { id: '01JA7K2M3Q9X4ZB6C8D0EFGH9Z', text: OVER, reason: 'not an object' }
+  await refusedPage.context().addInitScript(refused => localStorage.setItem('sp.refused', JSON.stringify(refused)), [item])
+  await refusedPage.goto(HUB)
+  await refusedPage.locator('#refused li .btn', { hasText: 'Retry' }).first().tap()
+  // The phone's own words, capitalised: the hub's reason for the same refusal starts lower case.
+  await refusedPage.locator('#refused li .reason', { hasText: new RegExp(`^${TOO_LONG}$`) }).waitFor()
+  assert.equal(await refusedPage.evaluate(() => JSON.parse(localStorage.getItem('sp.outbox') ?? '[]').length), 0, 'a note was queued')
+  assert.equal(await refusedPage.locator('#refused li').count(), 1, 'the note left the refused list')
+})
+
 test('Save changes the note', async () => {
   const id = '01JA7K2M3Q9X4ZB6C8D0EFGH0C'
   const text = page.locator(`li.note[data-id="${id}"] .text`)

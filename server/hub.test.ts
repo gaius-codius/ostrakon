@@ -180,6 +180,18 @@ describe('hub', () => {
     expect(hub.note(A)?.text).toBe(long.slice(1))
   })
 
+  test('in one batch, a note over the cap that a copy shrinks can not grow again', async () => {
+    const { call, hub } = fresh()
+    hub.push([note(A, { text: 'x'.repeat(MAX_BYTES + 100) })])
+    const shrunk = note(A, { text: 'x'.repeat(MAX_BYTES + 10), updated: '2026-10-10T02:00:00.000Z' })
+    const regrown = note(A, { text: 'x'.repeat(MAX_BYTES + 50), updated: '2026-10-10T03:00:00.000Z' })
+    const body = (await (await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes: [shrunk, regrown] }) })).json()) as {
+      rejected: { id?: string; reason: string }[]
+    }
+    expect(body.rejected).toEqual([{ id: A, reason: TOO_LONG }])
+    expect(hub.note(A)?.text).toHaveLength(MAX_BYTES + 10)
+  })
+
   test('an edit that takes a note under the cap past it is refused, and the stored note stays', async () => {
     const { call, hub } = fresh()
     await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes: [note(A)] }) })

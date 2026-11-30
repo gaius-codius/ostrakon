@@ -25,7 +25,7 @@ import { PURGE_AFTER_MS, isPurgeable, nextStamp, winner } from '../plugin/src/me
 import { repoOf } from '../plugin/src/project'
 import { ulid } from '../plugin/src/ulid'
 import manifest from '../plugin/.claude-plugin/plugin.json'
-import { TOO_LONG, isTooLong } from './cap'
+import { TOO_LONG, bytesOf, isTooLong } from './cap'
 import { filingFromEnv } from './filing'
 import { type Draft, type Filing, NotCreated, isDraft, type Outcome, issueUrl, issueUrlIn, openRequests, shortError } from './requests'
 
@@ -511,11 +511,15 @@ export const handler = (
         if (!Array.isArray(body.notes) || body.notes.length > MAX_BATCH) return json({ error: `expected { notes: [...] }, at most ${MAX_BATCH}` }, 400)
         const accepted: Note[] = []
         const rejected: { id?: unknown; reason: string }[] = []
+        // The shortest text each note has had, stored or earlier in this batch: a note over the cap
+        // may keep its size or shrink, and a later copy in the same batch can't grow it back.
+        const shortest = new Map<string, string>()
         for (const raw of body.notes) {
           try {
             const note = toNote(raw)
-            // Over the cap only when the hub already holds it over the cap, no longer than this.
-            if (isTooLong(note.text, hub.note(note.id)?.text)) throw new Error(TOO_LONG)
+            const before = shortest.get(note.id) ?? hub.note(note.id)?.text
+            if (isTooLong(note.text, before)) throw new Error(TOO_LONG)
+            shortest.set(note.id, before !== undefined && bytesOf(before) <= bytesOf(note.text) ? before : note.text)
             accepted.push(note)
           } catch (error) {
             rejected.push({ id: (raw as { id?: unknown } | null)?.id, reason: error instanceof Error ? error.message : String(error) })

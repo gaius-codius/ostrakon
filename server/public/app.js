@@ -473,6 +473,15 @@ const setRefused = next => {
 // until then an edit stays open, with what was typed.
 const retry = (item, text = item.text) => {
   const note = refusedNote(item)
+  // Too long: the reason under it says so, and an edit stays open with what was typed.
+  if (isTooLong(text, notes[item.id]?.text)) {
+    if (item.reason !== TOO_LONG) setRefused(refused.map(other => (other.id === item.id ? { ...other, reason: TOO_LONG } : other)))
+    renderRefused()
+    $('refused-list')
+      .querySelector(`li[data-id="${CSS.escape(item.id)}"] textarea`)
+      ?.focus()
+    return
+  }
   if (!queue({ ...note, text, updated: stamp(note.updated), origin: 'iphone' })) {
     if (refusedEditing?.id === item.id)
       $('refused-list')
@@ -1120,7 +1129,8 @@ const endEdit = isSaved => {
   const text = draft.trim()
   const isChanged = isSaved && note && text !== '' && text !== note.text
   // Too long, or not queued: the editor stays open with the draft.
-  if (isChanged && isTooLong(text, note.text)) return showEditorError(TOO_LONG)
+  // Measured against the hub's copy: an outbox copy over the cap was never taken.
+  if (isChanged && isTooLong(text, notes[id]?.text)) return showEditorError(TOO_LONG)
   if (isChanged && !queue({ ...note, text, updated: stamp(note.updated), origin: 'iphone' })) return
   editing = null
   window.visualViewport?.removeEventListener('resize', fitEditor)
@@ -2000,7 +2010,7 @@ const renderCapture = () => {
   const hint = $('hint')
   hint.replaceChildren(dot(picked), picked ? `${labelOf(picked)} · tap again for unfiled` : 'unfiled · tap a project to file')
   // The header's line is hidden while typing: a note the phone can't keep says so here, beside Save.
-  const error = mode !== 'capture' ? '' : storageError !== '' ? "Can't save on this phone (storage full or blocked)" : lengthError
+  const error = mode !== 'capture' ? '' : lengthError !== '' ? lengthError : storageError !== '' ? "Can't save on this phone (storage full or blocked)" : ''
   if ($('save-error').textContent !== error) $('save-error').textContent = error
   $('save-error').hidden = error === ''
   hint.hidden = mode !== 'capture' || error !== ''
