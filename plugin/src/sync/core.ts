@@ -21,13 +21,16 @@ export type Rejected = { id: string; reason: string }
 // The other side answered, and said no (a refused token, a refused batch): not a network problem.
 export class SyncRefused extends Error {}
 
-export type SyncStatus = { isOnline: boolean; queued: number; problem: string }
+// `kept`: refused edits saved as new notes when a newer copy replaced them, still as they were
+// saved; absent when none.
+export type SyncStatus = { isOnline: boolean; queued: number; problem: string; kept?: number }
 
 export type SyncIO = {
   // The session's merged view of the local folder.
   local: () => Promise<Record<string, Note>>
-  // Writes the notes that win against the local copies; resolves the ids it couldn't write.
-  absorb: (notes: Note[]) => Promise<{ failed: string[] }>
+  // Writes the notes that win against the local copies; resolves the ids it couldn't write, and
+  // the new notes it saved refused local text in (`keep` in src/store.ts) before replacing it.
+  absorb: (notes: Note[]) => Promise<{ failed: string[]; kept?: Note[] }>
   // Which revisions the other side holds, kept between sessions (machine-local), so the queue
   // count is right before the first pull. Several sessions share it.
   load: () => Promise<string | undefined>
@@ -70,7 +73,11 @@ export const checked = (value: unknown): Note | undefined => {
   }
 }
 
-type Saved = { hub?: string; known?: Record<string, string> }
+// A note the other side refused: the local revision (`fingerprint`), the run that refused it and
+// the revision that run held then (`held`, absent when it held none), and its reason.
+type Refusal = { fingerprint: string; hub?: string; held?: string; reason: string }
+
+type Saved = { hub?: string; known?: Record<string, string>; refused?: Record<string, Refusal>; kept?: Record<string, string> }
 
 export const createSync = (adapter: SyncAdapter) => {
   // id → fingerprint of a revision the other side has held in its current run. Within a run the
@@ -94,8 +101,13 @@ export const createSync = (adapter: SyncAdapter) => {
   let isPushing = false
   let isPushAgain = false
   // id → the revision the other side refused, and its reason: not sent again until the note
-  // changes here or the other side's copy of it does. Still queued, and its reason shown.
-  const refused = new Map<string, { fingerprint: string; reason: string }>()
+  // changes here, the other side's copy of it does, or the other side's run changes. Still queued,
+  // and its reason shown. Kept between sessions, so a new one doesn't send it again; kept past
+  // those changes too while the revision is the local one, since its text is nowhere else.
+  let refused = new Map<string, Refusal>()
+  // id → fingerprint of a note made to keep a refused edit a newer copy replaced, as it was made:
+  // said in the footer until it changes. Kept between sessions.
+  let kept = new Map<string, string>()
   // Pulled notes that won but couldn't be written here (a lock held too long, a full disk): tried
   // again with every pull, so the cursor moving past them doesn't lose them.
   const unwritten = new Map<string, Note>()
@@ -116,6 +128,8 @@ export const createSync = (adapter: SyncAdapter) => {
     const saved = parse(await io.load().catch(() => undefined))
     known = new Map(Object.entries(saved.known ?? {}))
     hub = saved.hub
+    refused = new Map(Object.entries(saved.refused ?? {}))
+    kept = new Map(Object.entries(saved.kept ?? {}))
   }
 
   // Other sessions save the same file: what they learned about this run of the hub is kept too,
@@ -124,7 +138,11 @@ export const createSync = (adapter: SyncAdapter) => {
     try {
       const disk = isSnapshot ? {} : parse(await io.load())
       const merged = disk.hub !== undefined && disk.hub === hub ? { ...disk.known, ...Object.fromEntries(known) } : Object.fromEntries(known)
-      await io.save(JSON.stringify({ hub, known: merged }))
+      // What other sessions saw refused and kept is taken in too: each entry says itself when it
+      // no longer holds (its fingerprints), so an old one does no harm until it is dropped.
+      refused = new Map([...Object.entries(disk.refused ?? {}), ...refused])
+      kept = new Map([...Object.entries(disk.kept ?? {}), ...kept])
+      await io.save(JSON.stringify({ hub, known: merged, refused: Object.fromEntries(refused), kept: Object.fromEntries(kept) }))
     } catch (error) {
       io.warn(`sync cache: ${String(error)}`)
     }
@@ -132,16 +150,36 @@ export const createSync = (adapter: SyncAdapter) => {
 
   const dirtyOf = (local: Record<string, Note>) => Object.values(local).filter(note => known.get(note.id) !== fingerprint(note))
 
-  // A refusal holds only the revision it was about: one that changed since goes out again.
+  // A refusal holds only the revision it was about, against the copy and run it was said by: a
+  // note that changed since here or there, or another run (a raised cap), goes out again.
   const refusalOf = (note: Note) => {
     const refusal = refused.get(note.id)
-    return refusal !== undefined && refusal.fingerprint === fingerprint(note) ? refusal : undefined
+    return refusal !== undefined && refusal.fingerprint === fingerprint(note) && refusal.hub === hub && refusal.held === known.get(note.id)
+      ? refusal
+      : undefined
+  }
+
+  // Whether this local revision is one the other side refused and doesn't hold: its text is only
+  // here, so a newer copy must not replace it unkept.
+  const holds = (note: Note) => {
+    const refusal = refused.get(note.id)
+    return refusal !== undefined && refusal.fingerprint === fingerprint(note) && known.get(note.id) !== refusal.fingerprint
   }
 
   const problemOf = (error: unknown) => (error instanceof SyncRefused ? error.message : 'offline')
 
+  // The notes kept for refused edits that are still as they were made; the rest are forgotten.
+  const keptCount = (local: Record<string, Note>) => {
+    for (const [id, print] of kept) {
+      const note = local[id]
+      if (note === undefined || fingerprint(note) !== print) kept.delete(id)
+    }
+    return kept.size
+  }
+
   const report = async (io: SyncIO) => {
-    const dirty = dirtyOf(await io.local().catch(() => ({})))
+    const local = await io.local().catch(() => undefined)
+    const dirty = dirtyOf(local ?? {})
     const queued = dirty.length
     // Nothing left to send (a pull brought the same revisions, or only refused notes are left):
     // an old push error is moot.
@@ -155,8 +193,10 @@ export const createSync = (adapter: SyncAdapter) => {
     // refused batch.
     const refusal = dirty.map(refusalOf).find(found => found !== undefined)
     const problem = !isReachable ? pullProblem : pushProblem || (refusal ? `${adapter.name} refused: ${refusal.reason}` : '')
-    const next = { isOnline: isReachable && pushProblem === '', queued, problem }
-    if (next.isOnline === status.isOnline && next.queued === status.queued && next.problem === status.problem) return
+    // Unread, the kept notes can't be checked: they stand.
+    const count = local ? keptCount(local) : kept.size
+    const next: SyncStatus = { isOnline: isReachable && pushProblem === '', queued, problem, ...(count > 0 ? { kept: count } : {}) }
+    if (next.isOnline === status.isOnline && next.queued === status.queued && next.problem === status.problem && next.kept === status.kept) return
     status = next
     await io.status(next)
   }
@@ -165,12 +205,9 @@ export const createSync = (adapter: SyncAdapter) => {
   // Resolves whether any lost to the local copy: then the other side holds an older revision (a
   // folder can move backwards: a restored file, a winning conflict copy removed) and needs ours.
   const take = async (io: SyncIO, notes: Note[]) => {
-    for (const note of notes) {
-      known.set(note.id, fingerprint(note))
-      // The other side's copy moved (a trim elsewhere, a restored database): what it refused
-      // may be taken now.
-      refused.delete(note.id)
-    }
+    // The other side's copy moving (a trim elsewhere, a restored database) lifts a refusal of the
+    // note: what it refused may be taken now (refusalOf).
+    for (const note of notes) known.set(note.id, fingerprint(note))
     // A revision still waiting to be written is replaced only by one that beats it.
     const incoming = new Map(unwritten)
     for (const note of notes) {
@@ -186,7 +223,9 @@ export const createSync = (adapter: SyncAdapter) => {
       const mine = local[note.id]
       return mine === undefined || fingerprint(mine) !== fingerprint(note)
     })
-    const failed = new Set(differ.length > 0 ? (await io.absorb(differ)).failed : [])
+    const absorbed = differ.length > 0 ? await io.absorb(differ) : { failed: [] }
+    const failed = new Set(absorbed.failed)
+    for (const note of absorbed.kept ?? []) kept.set(note.id, fingerprint(note))
     // A pull and a push can take notes in at once: settle each note against the waiting list as it
     // is now, never against the copy taken above, so neither drops what the other just queued.
     for (const note of incoming.values()) {
@@ -222,6 +261,7 @@ export const createSync = (adapter: SyncAdapter) => {
       do {
         isPushAgain = false
         const dirty = dirtyOf(await io.local())
+        // A refusal goes once its revision is no longer the local one waiting to be sent.
         for (const [id, refusal] of refused) {
           if (!dirty.some(note => note.id === id && fingerprint(note) === refusal.fingerprint)) refused.delete(id)
         }
@@ -244,7 +284,7 @@ export const createSync = (adapter: SyncAdapter) => {
               // already said to try again, so its refusal is dropped.
               for (const { id, reason } of answer.rejected ?? []) {
                 const note = batch.find(sent => sent.id === id)
-                if (note && known.get(id) === held.get(id)) refused.set(id, { fingerprint: fingerprint(note), reason })
+                if (note) refused.set(id, { fingerprint: fingerprint(note), hub, held: held.get(id), reason })
               }
               await take(io, answer.notes)
             }
@@ -269,11 +309,11 @@ export const createSync = (adapter: SyncAdapter) => {
   }
 
   // The other side's run changed: the next pull is a full one, and any answer in flight is dropped.
+  // A new run may take what the old one refused (a raised cap, a fixed hub): each refusal names its
+  // run, so it is asked once.
   const restart = () => {
     cursor = null
     epoch += 1
-    // A new run may take what the old one refused (a raised cap, a fixed hub): ask it once.
-    refused.clear()
   }
 
   // One pull. A full one (each session's first, and after the other side restarted) takes
@@ -333,7 +373,7 @@ export const createSync = (adapter: SyncAdapter) => {
     round()
   }
 
-  return { push, pull, run, status: () => status }
+  return { push, pull, run, holds, status: () => status }
 }
 
 export type Sync = ReturnType<typeof createSync>

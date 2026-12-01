@@ -310,7 +310,9 @@ const setSyncState = ($: EngineInterface, syncing: Syncing, fn: (state: SyncStat
 
 const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
   local: () => read($, notes),
-  absorb: async incoming => store.absorb(await storeIO($), incoming),
+  // A local revision any sync holds refused is kept as a new note before a newer copy replaces it,
+  // whichever sync brought that copy (#190).
+  absorb: async incoming => store.absorb(await storeIO($), incoming, local => syncs.some(other => other.sync.holds(local))),
   load: async () => {
     const path = await syncCachePath($, syncing)
     return (await $.fs.exists(path)) ? String(await $.fs.read(path)) : undefined
@@ -334,10 +336,17 @@ const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
 
 // The footer's status while the hub or the mirror can't be reached or refuses a note; nothing
 // while they work, or before first contact.
-const syncStatusOf = (state: { isOn: boolean; isOnline: boolean; queued: number; problem: string }, offline: string) => {
+const syncStatusOf = (state: SyncState, offline: string) => {
   if (!state.isOn || state.problem === '') return ''
   const what = state.problem === 'offline' ? offline : state.problem
   return state.queued > 0 ? `${what} · ${state.queued} queued` : what
+}
+
+// The footer's statuses for the hub and the mirror, each its own so a narrow footer cuts each
+// with its own count (#200), then where a refused edit replaced by a newer copy went (#190).
+const syncStatusesOf = (hub: SyncState, mirror: SyncState) => {
+  const kept = (hub.kept ?? 0) + (mirror.kept ?? 0)
+  return [syncStatusOf(hub, 'hub offline'), syncStatusOf(mirror, 'mirror unavailable'), kept > 0 ? TEXT.kept(kept) : ''].filter(text => text !== '')
 }
 
 // The mirror's stores: its folder's live notes and its Archive folder's archived ones (files in
@@ -610,9 +619,7 @@ const viewOf = async ($: EngineInterface): Promise<PaneView> => {
     targets: state.mode === 'target' ? targetsOf(ctx, projects, state.capture.find) : [],
     places: movingNote ? placesOf(ctx, projects, movingNote, state.moveFind) : [],
     showLegend: state.mode !== 'read' && state.picks.length === 0 && noteLines.some(line => line.note.by === 'claude'),
-    syncStatus: [syncStatusOf(await read($, syncState), 'hub offline'), syncStatusOf(await read($, mirrorState), 'mirror unavailable')]
-      .filter(text => text !== '')
-      .join(' · '),
+    syncStatus: syncStatusesOf(await read($, syncState), await read($, mirrorState)),
     updateNotice: await read($, updateNotice),
     tone,
   }

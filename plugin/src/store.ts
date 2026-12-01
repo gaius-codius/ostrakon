@@ -687,12 +687,16 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   // lock and written only when it wins, as it came: it's that revision, so it keeps its stamp and
   // origin. A note whose file can't be read is left alone (not a failure: it never will be
   // written). Resolves how many were written, and the ids that couldn't be (to try again).
-  const absorb = (io: StoreIO, incoming: readonly Note[]) =>
+  // `keep` names a local revision that exists nowhere else (one the hub refused): before a note
+  // from elsewhere replaces it, it is saved as a new open note, read under the same lock, so two
+  // sessions taking the same note in keep it once. Those new notes are in `kept`.
+  const absorb = (io: StoreIO, incoming: readonly Note[], keep?: (local: Note) => boolean) =>
     serial(async () => {
       const failed: string[] = []
       // Notes whose file here won't parse: never written over, so not worth sending again.
       const refused: string[] = []
-      if (incoming.length === 0) return { written: 0, failed, refused }
+      const kept: Note[] = []
+      if (incoming.length === 0) return { written: 0, failed, refused, kept }
       await scanNow(io)
       // A new machine's first note from elsewhere: the folder may not be there yet.
       const dir = dirOf(io)
@@ -714,6 +718,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
           const copies = await copiesOf(io, note.id)
           const base = mergeAll(copies.map(([, copy]) => copy)).get(note.id)
           if (base && winner(base, note) === base) return
+          if (base && !base.deleted && keep?.(base)) kept.push(await keepAsNew(io, base))
           const files = copies.map(([file]) => file)
           const target = files.includes(canonical) ? canonical : files[0]
           if (target === undefined && hooks.writeFirst) await hooks.writeFirst(io, note, lock)
@@ -724,10 +729,28 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
           failed.push(note.id)
         })
       }
-      if (written > 0) await publish(io)
+      if (written > 0 || kept.length > 0) await publish(io)
       await persist(io)
-      return { written, failed, refused }
+      return { written, failed, refused, kept }
     })
+
+  // A copy of a note's text as a new open note of its own (absorb's `keep`).
+  const keepAsNew = async (io: StoreIO, from: Note) => {
+    const now = await io.now()
+    const stamp = new Date(now).toISOString()
+    const id = ulid(now)
+    const note: Note = {
+      ...from,
+      id,
+      status: 'open',
+      created: stamp,
+      updated: stamp,
+      origin: await hostName(io),
+      sentAt: null,
+      deleted: false,
+    }
+    return write(io, note, `${id}.md`)
+  }
 
   const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, root: rootOf }
   // file → note, for each file read or written.

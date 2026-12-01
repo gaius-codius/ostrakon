@@ -2,7 +2,22 @@ import type { Elements } from 'claude-code'
 
 import type { Note, NoteProblem, NoteProject, PaneState } from '../../types'
 import type { Action, Ctx, Focus, Key, Line, Page } from '../model'
-import { ageOf, cells, cut, cutLine, fitFooter, fitStatuses, footerPairs, groupLabel, isSheetPair, labelOf, sheetLines, uniqueKeys, wrap } from '../model'
+import {
+  ageOf,
+  cells,
+  cut,
+  cutLine,
+  fitFooter,
+  fitStatuses,
+  footerPairs,
+  statusRoom,
+  groupLabel,
+  isSheetPair,
+  labelOf,
+  sheetLines,
+  uniqueKeys,
+  wrap,
+} from '../model'
 import { CHORD, COLOUR, GLYPH, SHARD, TEXT, WIDTH, colourOf } from './look'
 import type { Tone } from './look'
 
@@ -59,9 +74,10 @@ export type PaneView = {
   showLegend: boolean
   // The rows the engine gives the pane's body.
   bodyRows: number
-  // `hub offline · 3 queued` while a configured hub can't be reached, or `hub refused: <reason> ·
-  // 1 queued` while it refuses a note (SPEC §9.4); empty otherwise.
-  syncStatus: string
+  // One status each for the hub and the mirror: `hub offline · 3 queued` while a configured hub
+  // can't be reached, or `hub refused: <reason> · 1 queued` while it refuses a note (SPEC §9.4);
+  // then `refused edit kept as a new note` while one is. Empty while all is well.
+  syncStatus: string[]
   // `0.10.0 out · ostrakon update` or `restart to use 0.10.0` (src/update.ts); empty otherwise.
   updateNotice: string
   // How the person's theme draws project colours.
@@ -534,7 +550,7 @@ const Footer = ({ el, view }: { el: E; view: PaneView }) => {
     statuses.push([`${pane.picks.length} picked${view.picksHidden > 0 ? ` (${view.picksHidden} hidden)` : ''}`, COLOUR.accent])
   if (view.problems.length > 0 && focus.kind !== 'line')
     statuses.push([`${view.problems.length} unreadable file${view.problems.length === 1 ? '' : 's'}`, COLOUR.problem])
-  if (view.syncStatus !== '') statuses.push([view.syncStatus, COLOUR.offline])
+  for (const status of view.syncStatus) statuses.push([status, COLOUR.offline])
   // Last, so it gives way first; dim, with no colour: nothing is wrong (colour '' draws dim).
   if (view.updateNotice !== '') statuses.push([view.updateNotice, ''])
   // One line: as many actions as fit, the legend before any past the first WIDTH.footerPairs, and
@@ -542,11 +558,7 @@ const Footer = ({ el, view }: { el: E; view: PaneView }) => {
   const all: [string, string][] = focus.kind === 'unfocused' ? TEXT.unfocused : footerPairs(view.keys)
   const keySheet = all.find(isSheetPair)
   // Statuses are cut, never wrapped, and leave room for `i keys` (two gaps: the spacer's and its own).
-  // They take at most half the line, so a long one (a mirror's path) leaves the keys a place.
-  const shown = fitStatuses(
-    statuses,
-    Math.min(Math.max(WIDTH.label, Math.floor(view.width / 2)), view.width - 2 - (keySheet ? 2 + cells(keySheet.join(' ')) : 0)),
-  )
+  const shown = fitStatuses(statuses, statusRoom(statuses, view.width, keySheet ? 2 + cells(keySheet.join(' ')) : 0))
   const lead = shown.map(([text]) => text).join('  ')
   const legend: [string, string] | undefined = view.showLegend && !view.isInline ? [TEXT.legend, ''] : undefined
   // The spacer before `i keys` takes one more gap than fitFooter counts.

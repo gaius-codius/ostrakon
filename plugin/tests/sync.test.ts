@@ -6,7 +6,7 @@ import { winner } from '../src/merge'
 import { createStore } from '../src/store'
 import type { Store } from '../src/store'
 import { PUSH_BATCH, SyncRefused, createSync, fingerprint } from '../src/sync/core'
-import type { SyncAdapter, SyncIO, SyncStatus } from '../src/sync/core'
+import type { Sync, SyncAdapter, SyncIO, SyncStatus } from '../src/sync/core'
 import { hubAdapter } from '../src/sync/hub'
 import { MemDir, memIO } from './memdir'
 import type { MemIO } from './memdir'
@@ -77,15 +77,18 @@ class FakeHub {
   }
 }
 
-type Machine = { dir: MemDir; io: MemIO; store: Store; statuses: SyncStatus[]; cache: { text?: string }; sync: SyncIO }
+// `keepers`: the syncs whose refused revisions a newer copy mustn't replace unkept (register.tsx
+// asks every sync of the session).
+type Machine = { dir: MemDir; io: MemIO; store: Store; statuses: SyncStatus[]; cache: { text?: string }; sync: SyncIO; keepers: Sync[] }
 
 const machine = (host: string, dir = new MemDir(), cache: { text?: string } = {}): Machine => {
   const io = memIO(dir, { host })
   const store = createStore()
   const statuses: SyncStatus[] = []
+  const keepers: Sync[] = []
   const sync: SyncIO = {
     local: async () => io.view,
-    absorb: incoming => store.absorb(io, incoming),
+    absorb: incoming => store.absorb(io, incoming, local => keepers.some(keeper => keeper.holds(local))),
     load: async () => cache.text,
     save: async text => {
       cache.text = text
@@ -97,7 +100,7 @@ const machine = (host: string, dir = new MemDir(), cache: { text?: string } = {}
       dir.warnings.push(text)
     },
   }
-  return { dir, io, store, statuses, cache, sync }
+  return { dir, io, store, statuses, cache, sync, keepers }
 }
 
 // Lets a loop's unawaited round run to its end.
@@ -693,6 +696,192 @@ describe('sync', () => {
     await office.store.create(office.io, { text: 'y', by: 'you', project: null })
     await sync.push(office.sync)
     expect(timers).toHaveLength(1)
+  })
+})
+
+// A machine with its own hub sync, pulled once.
+const synced = async (hub: FakeHub, host = 'office', dir = new MemDir(), cache: { text?: string } = {}) => {
+  const m = machine(host, dir, cache)
+  await m.store.loadAll(m.io)
+  const sync = createSync(hub.adapter())
+  m.keepers.push(sync)
+  await sync.pull(m.sync)
+  return { m, sync }
+}
+
+// The phone's later edit of the hub's copy of a note: newer than anything on the machines.
+const phoneEdit = (hub: FakeHub, id: string, text: string, at: number) => {
+  const stored = hub.notes.get(id)?.note as Note
+  const edited: Note = { ...stored, text, updated: new Date(at).toISOString(), origin: 'iphone' }
+  hub.notes.set(id, { note: edited, seq: ++hub.seq })
+  return edited
+}
+
+describe('refusals across sessions (#189)', () => {
+  test('a refused note that is unchanged is not sent again by the next session, nor after a reload', async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const dir = new MemDir()
+    const cache: { text?: string } = {}
+    const { m: first, sync } = await synced(hub, 'office', dir, cache)
+    const long = await first.store.create(first.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await sync.push(first.sync)
+    expect(hub.sent).toEqual([long.id])
+    // A new session (or the mod reloaded): its first pull is a full one, then it pushes.
+    for (const _ of [1, 2]) {
+      const { m: next } = await synced(hub, 'office', dir, cache)
+      expect(last(next)).toEqual({ isOnline: true, queued: 1, problem: 'hub refused: too long: a note holds at most 64 KB' })
+    }
+    expect(hub.sent).toEqual([long.id])
+  })
+
+  test("a refused note the hub already holds an older copy of isn't sent again either", async () => {
+    const hub = new FakeHub()
+    const dir = new MemDir()
+    const cache: { text?: string } = {}
+    const { m: first, sync } = await synced(hub, 'office', dir, cache)
+    const made = await first.store.create(first.io, { text: 'short', by: 'you', project: CC })
+    await sync.push(first.sync)
+    hub.maxText = 10
+    first.dir.tick()
+    await first.store.change(first.io, made.id, note => ({ ...note, text: 'grown far too long here' }))
+    await sync.push(first.sync)
+    expect(hub.sent).toEqual([made.id, made.id])
+    await synced(hub, 'office', dir, cache)
+    expect(hub.sent).toEqual([made.id, made.id])
+  })
+
+  test('another hub (its id changed) is sent what the old one refused', async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const dir = new MemDir()
+    const cache: { text?: string } = {}
+    const { m: first, sync } = await synced(hub, 'office', dir, cache)
+    const long = await first.store.create(first.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await sync.push(first.sync)
+    hub.maxText = Infinity
+    hub.restart(false)
+    const { m: next } = await synced(hub, 'office', dir, cache)
+    expect(hub.sent).toEqual([long.id, long.id])
+    expect(hub.notes.has(long.id)).toBe(true)
+    expect(last(next)).toEqual({ isOnline: true, queued: 0, problem: '' })
+  })
+
+  test('a refused note that changed between sessions is sent again', async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const dir = new MemDir()
+    const cache: { text?: string } = {}
+    const { m: first, sync } = await synced(hub, 'office', dir, cache)
+    const long = await first.store.create(first.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await sync.push(first.sync)
+    first.dir.tick()
+    await first.store.change(first.io, long.id, note => ({ ...note, text: 'trimmed' }))
+    const { m: next } = await synced(hub, 'office', dir, cache)
+    expect(hub.sent).toEqual([long.id, long.id])
+    expect(hub.notes.get(long.id)?.note.text).toBe('trimmed')
+    expect(last(next)).toEqual({ isOnline: true, queued: 0, problem: '' })
+  })
+
+  test('a refusal another session saw is honoured by this one once it saves', async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const dir = new MemDir()
+    const cache: { text?: string } = {}
+    const a = await synced(hub, 'office', dir, cache)
+    const b = await synced(hub, 'office', dir, cache)
+    const long = await a.m.store.create(a.m.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await a.sync.push(a.m.sync)
+    await b.m.store.scan(b.m.io)
+    // b's pull saves, taking in what a saw refused, before its push.
+    await b.sync.pull(b.m.sync)
+    await b.sync.push(b.m.sync)
+    expect(hub.sent).toEqual([long.id])
+  })
+})
+
+describe('a refused edit replaced by a newer copy (#190)', () => {
+  // The office grows a note past the hub's cap; the phone then edits the hub's older copy.
+  const refusedThenEdited = async (dir = new MemDir(), cache: { text?: string } = {}, hub = new FakeHub()) => {
+    const { m, sync } = await synced(hub, 'office', dir, cache)
+    const made = await m.store.create(m.io, { text: 'short', by: 'you', project: CC })
+    await sync.push(m.sync)
+    hub.maxText = 10
+    m.dir.tick()
+    await m.store.change(m.io, made.id, note => ({ ...note, text: 'grown far too long here' }))
+    await sync.push(m.sync)
+    const phone = phoneEdit(hub, made.id, 'short, fixed', m.dir.clock + 60_000)
+    return { hub, m, sync, made, phone }
+  }
+
+  test('the refused text is kept as a new open note, and the footer count says so', async () => {
+    const { m, sync, made, phone } = await refusedThenEdited()
+    await sync.pull(m.sync)
+    expect(m.io.view[made.id]).toEqual(phone)
+    const kept = Object.values(m.io.view).filter(note => note.id !== made.id)
+    expect(kept).toHaveLength(1)
+    expect(kept[0]).toMatchObject({ text: 'grown far too long here', status: 'open', by: 'you', project: CC, deleted: false })
+    expect(last(m)).toMatchObject({ queued: 1, kept: 1 })
+    // The kept note is new to the hub, and as long: once sent, refused too, and still said as kept.
+    await sync.push(m.sync)
+    expect(last(m)).toMatchObject({ queued: 1, kept: 1, problem: 'hub refused: too long: a note holds at most 64 KB' })
+  })
+
+  test('two sessions taking the same newer copy in keep the refused text once', async () => {
+    const dir = new MemDir()
+    const cache: { text?: string } = {}
+    const { hub, m, sync, made } = await refusedThenEdited(dir, cache)
+    const other = await synced(hub, 'office', dir, cache)
+    await Promise.all([sync.pull(m.sync), other.sync.pull(other.m.sync)])
+    await m.store.scan(m.io)
+    expect(Object.values(m.io.view).filter(note => note.text === 'grown far too long here')).toHaveLength(1)
+    expect(m.io.view[made.id]?.text).toBe('short, fixed')
+  })
+
+  test('a newer copy brought by another sync (the mirror) keeps it too', async () => {
+    const { hub, m, made } = await refusedThenEdited()
+    // A second adapter (standing in for the mirror) that brings the phone's copy.
+    const mirror = new FakeHub()
+    mirror.notes.set(made.id, { note: hub.notes.get(made.id)?.note as Note, seq: ++mirror.seq })
+    const other = createSync(mirror.adapter())
+    m.keepers.push(other)
+    await other.pull(m.sync)
+    expect(m.io.view[made.id]?.text).toBe('short, fixed')
+    expect(Object.values(m.io.view).some(note => note.id !== made.id && note.text === 'grown far too long here')).toBe(true)
+  })
+
+  test("if the kept note can't be written, the refused text isn't replaced; the next pull tries again", async () => {
+    const { m, sync, made } = await refusedThenEdited()
+    const move = m.io.move
+    // Every new note file fails to land; the note's own file would be fine.
+    m.io.move = async (from, to) => (to.endsWith('.md') && !to.endsWith(`/${made.id}.md`) ? { exitCode: 1, stdout: '', stderr: 'disk full' } : move(from, to))
+    await sync.pull(m.sync)
+    expect(m.io.view[made.id]?.text).toBe('grown far too long here')
+    m.io.move = move
+    await sync.pull(m.sync)
+    expect(m.io.view[made.id]?.text).toBe('short, fixed')
+    expect(Object.values(m.io.view).filter(note => note.text === 'grown far too long here')).toHaveLength(1)
+  })
+
+  test('the footer stops saying so once the kept note is edited', async () => {
+    const { m, sync, made } = await refusedThenEdited()
+    await sync.pull(m.sync)
+    const kept = Object.values(m.io.view).find(note => note.id !== made.id) as Note
+    m.dir.tick()
+    await m.store.change(m.io, kept.id, note => ({ ...note, text: 'trimmed' }))
+    await sync.push(m.sync)
+    expect(last(m)).toEqual({ isOnline: true, queued: 0, problem: '' })
+  })
+
+  test('a newer copy of a note the hub took is written as usual, with nothing kept', async () => {
+    const hub = new FakeHub()
+    const { m, sync } = await synced(hub)
+    const made = await m.store.create(m.io, { text: 'held', by: 'you', project: CC })
+    await sync.push(m.sync)
+    phoneEdit(hub, made.id, 'held, fixed', m.dir.clock + 60_000)
+    await sync.pull(m.sync)
+    expect(Object.values(m.io.view).map(note => note.text)).toEqual(['held, fixed'])
+    expect(last(m)).toEqual({ isOnline: true, queued: 0, problem: '' })
   })
 })
 

@@ -15,6 +15,7 @@ import {
   fitFooter,
   fitOneLine,
   fitStatuses,
+  statusRoom,
   footerPairs,
   footerRows,
   freshPane,
@@ -532,6 +533,37 @@ describe('model', () => {
         9,
       ),
     ).toEqual([['2 picked', 'a']])
+  })
+
+  test("each sync status is cut with its own queued count, never another one's (#200)", () => {
+    const hub = 'hub refused: too long: a note holds at most 64 KB · 1 queued'
+    const mirror = 'mirror unavailable · 2 queued'
+    for (const room of [24, 30, 40, 60, 80, 100]) {
+      for (const [text] of fitStatuses(
+        [
+          [hub, 'w'],
+          [mirror, 'w'],
+        ],
+        room,
+      )) {
+        if (text.includes('too long') || text.startsWith('hub')) expect(text).not.toMatch(/· 2 queued$/)
+        if (text.startsWith('mirror')) expect(text).not.toMatch(/· 1 queued$/)
+      }
+    }
+  })
+
+  test('statuses get room past half the line when a status would fall short of its own width (#200)', () => {
+    const refusal: [string, string] = ['hub refused: too long: a note holds at most 64 KB · 1 queued', 'w']
+    const picked: [string, string] = ['1 picked', 'a']
+    // 48 columns, `i keys` taking 8: half is 24, but `1 picked` and a refusal ask for 34.
+    expect(statusRoom([refusal], 48, 8)).toBe(24)
+    expect(statusRoom([picked, refusal], 48, 8)).toBe(34)
+    expect(fitStatuses([picked, refusal], 34).map(([text]) => text)).toEqual(['1 picked', 'too long: a… · 1 queued'])
+    // Never past what `i keys` leaves; the dim update notice asks for nothing.
+    expect(statusRoom([picked, refusal, refusal], 48, 8)).toBe(38)
+    expect(statusRoom([refusal, ['0.10.0 out · ostrakon update', '']], 48, 8)).toBe(24)
+    // A wide pane keeps its half.
+    expect(statusRoom([picked, refusal], 160, 8)).toBe(80)
   })
 
   test('inline footers drop pairs from the right and keep i keys', () => {

@@ -116,6 +116,8 @@ export const TEXT = {
     ['ctrl+x s', 'close'],
   ] as [string, string][],
   legend: '◆ from Claude',
+  // A footer status: a refused edit that a newer copy replaced is a new note now (SPEC §9.4).
+  kept: (count: number) => (count === 1 ? 'refused edit kept as a new note' : `${count} refused edits kept as new notes`),
   keySheet: [
     ['↑ ↓ j k', 'move'],
     ['1–9', 'jump to a row'],
