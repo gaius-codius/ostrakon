@@ -289,7 +289,10 @@ T send-keys -t s C-s C-q
 wait_for 'Sending, then quitting…' >/dev/null
 shot quit-waits-send
 [ "$(grep -l -x 'quit while sending' "$NOTES"/*.md 2>/dev/null)" = '' ] || fail "the note was written before git answered, so this proves nothing"
-echo "  quit after the note was written in $(wait_for 'sh>') ms"
+quit_ms=$(wait_for 'sh>')
+echo "  quit after the note was written in $quit_ms ms"
+# The hub never answers: a quit that waited for it would take its 3 s bound on top of git's 1.5 s.
+[ "$quit_ms" -lt 3000 ] || fail "ctrl+q waited for the hub ($quit_ms ms)"
 note=$(grep -l -x 'quit while sending' "$NOTES"/*.md 2>/dev/null) || fail "ctrl+q quit without the note"
 grep -qx 'projectKey: github.com/me/cc' "$note" || fail "the note isn't filed under cc: $(cat "$note")"
 T send-keys -t s "cd - >/dev/null && clear" Enter

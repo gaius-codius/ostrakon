@@ -1405,3 +1405,59 @@ test(
   },
   QUIT_SEND_WAIT_MS + 3000,
 )
+
+test(
+  "a ctrl+q held through a send's wait never answers the ask after it; the note written then quits",
+  async () => {
+    const { write, send } = heldSender()
+    const { quits, onQuit } = quitter()
+    let clock = 1_000_000
+    const { t, keys } = await open('call the plumber', { width: 100, send, onQuit, now: () => clock })
+    keys.pressKey('s', { ctrl: true })
+    keys.pressKey('q', { ctrl: true })
+    await statusBecomes(t, STATUS.quitSendPending, QUIT_SEND_WAIT_MS + 1000)
+    // Without the kitty protocol a held key has no repeat flag: presses 30 ms apart.
+    clock += 30
+    keys.pressKey('q', { ctrl: true })
+    await settle(t)
+    expect(quits).toEqual([])
+    write[0]?.()
+    await settle(t)
+    expect(quits).toEqual([false])
+  },
+  QUIT_SEND_WAIT_MS + 3000,
+)
+
+test('a ctrl+q held through a wait that a refused send stopped never quits over the refusal', async () => {
+  const { answer, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  let clock = 1_000_000
+  const { t, keys } = await open('call the plumber', { width: 80, send, onQuit, now: () => clock })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  answer[0]?.(refused)
+  await settle(t)
+  clock += 30
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.notSent('disk full'))
+  // A fresh press quits: the refusal has been seen.
+  clock += SEND_REPEAT_MS
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('a paste while ctrl+q waits on a send stops the quit and brings the hint back', async () => {
+  const { write, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('call the plumber', { width: 80, send, onQuit })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await keys.pasteBracketedText('pasted')
+  write[0]?.()
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.hint)
+})

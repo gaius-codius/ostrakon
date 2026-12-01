@@ -310,7 +310,10 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
     return { out: [], err: [`ostrakon jot: couldn't save to ${dir}: ${error instanceof Error ? error.message : String(error)}`], code: 1 }
   }
 
-  deps.written?.()
+  // The note is saved whatever the caller does with this: a throw mustn't read as not saved.
+  try {
+    deps.written?.()
+  } catch {}
   const saved = project === null ? 'Saved.' : `Saved to ${label}.`
   const out = selection ? [saved, previewOf(note.text)] : [saved]
   // The URL and token as a pair, from one place: the settings' token never goes to the env's URL.
