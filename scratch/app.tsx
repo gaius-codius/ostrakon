@@ -18,7 +18,8 @@ import { useKeyboard } from '@opentui/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { GLYPH, MS } from '../plugin/src/ui/look.ts'
-import { type Copied, type Copy, TERMINAL_ONLY } from './clipboard.ts'
+import type { Copied, Copy } from './clipboard.ts'
+import { HELPER_MS } from './helper.ts'
 import { createHistory, type Restore } from './history.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
 import { KEY_BINDINGS, KEY_HELP, LEGACY_ALT, NATIVE_UNDO } from './keys.ts'
@@ -52,6 +53,7 @@ export const STATUS = {
   // ctrl+q while a cut's copy runs waits for it, so the cut text isn't lost on the way out.
   quitWaits: 'Copying the cut text, then quitting…',
   // ctrl+q with cut text in neither the page nor a clipboard asks first.
+  copyStillRunning: "the copy didn't finish",
   quitCutLost: (why: string) => `${GLYPH.problem} Cut text not copied. ctrl+q again quits without it · ${why}`,
   quitCutTerminal: (n: number) => `Cut ${characters(n)}, if the terminal took it. ctrl+q again quits.`,
   // Where ctrl+s sends, after the hint: the starting folder's project, when the notes know it.
@@ -62,6 +64,10 @@ export const STATUS = {
   sent: (saved: string, hub?: string) => (hub ? `${saved} ${hub}` : saved),
   notSent: (why: string) => `${GLYPH.problem} Not sent: ${why}`,
 } as const
+
+// How long ctrl+q waits on cuts' copies before it asks: one helper's bound and a margin. Copies
+// queued behind one another could take longer each.
+export const QUIT_WAIT_MS = HELPER_MS + 500
 
 // Longer than a key repeat's first delay (about 250 to 600 ms), so a held ctrl+s sends once.
 export const SEND_REPEAT_MS = 700
@@ -154,7 +160,8 @@ export type ScratchProps = {
   readOnly?: string
   // No page was opened here before: the hint mentions Shift+drag.
   firstRun?: boolean
-  // Puts text on the clipboard (clipboard.ts); undefined when it did, else why not.
+  // Puts text on the clipboard (clipboard.ts): undefined when it did, TERMINAL_ONLY when only the
+  // terminal was asked, else why not.
   copy: Copy
   // Sends text to ostrakon as a note (send.ts); the status line shows the result.
   send?: (text: string) => Promise<SendResult>
@@ -187,8 +194,8 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   // Only the latest copy's result reaches the status line, and the latest send's, but for a refusal.
   const copies = useRef(0)
   const sends = useRef(0)
-  // A refusal on the status line, which a send's `Saved.` doesn't replace until the next ctrl+s:
-  // with sends overlapping, the user would believe a note was sent that wasn't.
+  // A send's refusal is on the status line: another send's `Saved.` doesn't replace it, or with
+  // sends overlapping the user would believe a note was sent that wasn't. Any other news clears it.
   const refusalShown = useRef(false)
   // Cuts whose copy hasn't answered yet, and the cut text that reached no clipboard: ctrl+q never
   // quits with cut text in neither the page nor a clipboard without asking.
@@ -219,6 +226,11 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   const cutAsked = useRef(false)
   // ctrl+q came while a cut's copy ran: quit once it answers.
   const quitWaiting = useRef(false)
+  const quitDeadline = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const stopWaiting = () => {
+    quitWaiting.current = false
+    clearTimeout(quitDeadline.current)
+  }
   // The last ctrl+q press: without the kitty protocol a held key has no repeat flag, so a press this
   // soon after the last one is that key held, and never answers an ask, even one that came later on
   // its own (a cut's copy failing while ctrl+q waited).
@@ -232,6 +244,8 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   // Shows news on the status line; a passing one gives way to the hint after a moment.
   const say = (next: Status, passes: boolean) => {
     clearTimeout(passing.current)
+    // Whatever shows now has replaced a refusal; a send's answer marks its own refusal after this.
+    refusalShown.current = false
     setStatus(next)
     if (passes) passing.current = setTimeout(() => setStatus(undefined), MS.saved)
   }
@@ -264,7 +278,9 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       if (cutting) {
         cutsCopying.current--
         if (typeof why === 'string') uncopied.current.push({ text, why })
-        else if (why === TERMINAL_ONLY && quitWaiting.current) unseenTerminalCut.current = text
+        // The same text cut again and copied this time is on the clipboard after all.
+        else if (why === undefined) uncopied.current = uncopied.current.filter(c => c.text !== text)
+        else if (quitWaiting.current) unseenTerminalCut.current = text
       }
       if (nth === copies.current) {
         disarm()
@@ -277,7 +293,7 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
         else say({ text: cutting ? STATUS.cutTerminal(n) : STATUS.copiedTerminal(n), tone: 'note' }, false)
       }
       if (quitWaiting.current && cutsCopying.current === 0) {
-        quitWaiting.current = false
+        stopWaiting()
         quit()
       }
     }
@@ -289,8 +305,8 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   // Text put back in the page (ctrl+z) is no longer lost.
   const cutAsk = (): Status | undefined => {
     const page = area.current?.plainText ?? ''
-    uncopied.current = uncopied.current.filter(c => !page.includes(c.text))
-    const lost = uncopied.current.at(-1)
+    // Checked at each ctrl+q, never dropped: a redo can take the text out again.
+    const lost = uncopied.current.filter(c => !page.includes(c.text)).at(-1)
     if (lost) return { text: STATUS.quitCutLost(lost.why), tone: 'problem' }
     const terminal = unseenTerminalCut.current
     if (terminal !== undefined && !page.includes(terminal)) return { text: STATUS.quitCutTerminal(count(terminal)), tone: 'note' }
@@ -303,6 +319,13 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
     if (!quitArmed.current && !cutAsked.current) {
       if (cutsCopying.current > 0) {
         quitWaiting.current = true
+        // The wait is bounded as a whole: past it, ask rather than wait on.
+        quitDeadline.current = setTimeout(() => {
+          if (!quitWaiting.current) return
+          stopWaiting()
+          cutAsked.current = true
+          say({ text: STATUS.quitCutLost(STATUS.copyStillRunning), tone: 'problem' }, false)
+        }, QUIT_WAIT_MS)
         return say({ text: STATUS.quitWaits, tone: 'note' }, false)
       }
       const ask = cutAsk()
@@ -339,11 +362,15 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       // and not over a refusal still on the status line.
       const refused = result.kind === 'refused' && result.why !== NOTHING
       if (!refused && (nth !== sends.current || refusalShown.current)) return
-      if (refused) refusalShown.current = true
       disarm()
       if (result.kind === 'saved') say({ text: STATUS.sent(result.saved, result.hub), tone: 'note' }, result.hub === undefined)
       else if (result.why === NOTHING) say({ text: STATUS.nothingToSend, tone: 'note' }, true)
-      else say({ text: STATUS.notSent(result.why), tone: 'problem' }, false)
+      else {
+        // The user reads this before the page quits: it stops a quit waiting on a cut's copy.
+        stopWaiting()
+        say({ text: STATUS.notSent(result.why), tone: 'problem' }, false)
+        refusalShown.current = true
+      }
     }
     if (text.trim() === '') return answer({ kind: 'refused', why: NOTHING })
     say({ text: STATUS.sending, tone: 'note' }, false)
@@ -374,26 +401,36 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       },
       event => {
         disarm()
-        say(statusOf(event), isPassing(event))
+        const next = statusOf(event)
+        // A problem is read before the page quits: it stops a quit waiting on a cut's copy.
+        if (next.tone === 'problem') stopWaiting()
+        say(next, isPassing(event))
       },
     )
-    return () => clearTimeout(passing.current)
+    return () => {
+      clearTimeout(passing.current)
+      clearTimeout(quitDeadline.current)
+    }
   }, [])
 
   useKeyboard(key => {
     if (key.ctrl && key.name === 'q') {
       // A held ctrl+q repeats: only a fresh press may answer the ask. Without the kitty protocol a
       // held key has no repeat flag, so a press this soon after the ask counts as the same one held.
-      if (key.repeated || quitWaiting.current) return
+      if (key.repeated) return
       const at = (now ?? Date.now)()
       const held = at - lastQuitAt.current < SEND_REPEAT_MS
+      // Every press counts, a wait's too: a key held through the wait never answers the ask after it.
       lastQuitAt.current = at
+      if (quitWaiting.current) return
       if ((quitArmed.current || cutAsked.current) && held) return
       return quit()
     }
     // Any other key answers no to an ask, and stops a quit waiting on a cut's copy.
     disarm()
-    quitWaiting.current = false
+    // The waiting line no longer holds: nothing will quit.
+    if (quitWaiting.current) setStatus(undefined)
+    stopWaiting()
     // The help closes on any key, which then goes no further; ctrl+g opens it.
     if (helpShown.current || (key.ctrl && key.name === 'g')) {
       key.stopPropagation()
@@ -460,6 +497,9 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
         onPaste={(event: PasteEvent) => {
           const a = area.current
           event.preventDefault()
+          // A paste is news from the user too: it answers no to an ask and stops a waiting quit.
+          disarm()
+          stopWaiting()
           if (!a || readOnly) return
           // A paste is a step of its own: the typing before it closes first.
           record()
