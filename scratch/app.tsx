@@ -22,6 +22,7 @@ import type { Copied, Copy } from './clipboard.ts'
 import { HELPER_MS } from './helper.ts'
 import { createHistory, type Restore } from './history.ts'
 import type { Editor, KeeperEvent } from './keeper.ts'
+import type { Holder } from './lock.ts'
 import { KEY_BINDINGS, KEY_HELP, LEGACY_ALT, NATIVE_UNDO } from './keys.ts'
 import { NOTHING, type SendResult, textToSend } from './send.ts'
 
@@ -33,6 +34,10 @@ export const STATUS = {
   // Another window holds the page (lock.ts): this one shows it and takes no typing.
   readOnlyHere: 'Read-only: open in another window.',
   readOnlyOn: (host: string) => `Read-only: open on ${host}.`,
+  // Its owner can't be confirmed alive (another host's, or `ps` can't say): it may be a crashed
+  // window's, which nothing here will ever clear, so the line names the lock to remove. Short, so
+  // the default path still fits 80 columns; no host name, which may be the one this machine had.
+  readOnlyMaybeLeft: (lock: string) => `Read-only. No other window? Remove ${lock}`,
   readOnlyNoLock: (why: string) => `Read-only: can't lock the page: ${why}`,
   // A save failed; it's retried every 5 s and the text stays in the window.
   failed: (why: string) => `${GLYPH.problem} Couldn't save: ${why}`,
@@ -68,6 +73,13 @@ export const STATUS = {
 // How long ctrl+q waits on cuts' copies before it asks: one helper's bound and a margin. Copies
 // queued behind one another could take longer each.
 export const QUIT_WAIT_MS = HELPER_MS + 500
+
+// The read-only line for a page another window holds, with the lock's path under `home` as `~/…`.
+export const readOnlyStatus = (holder: Holder, home: string) => {
+  if (holder.lock === undefined) return holder.isHere ? STATUS.readOnlyHere : STATUS.readOnlyOn(holder.host)
+  const lock = home !== '' && holder.lock.startsWith(`${home}/`) ? `~${holder.lock.slice(home.length)}` : holder.lock
+  return STATUS.readOnlyMaybeLeft(lock)
+}
 
 // Longer than a key repeat's first delay (about 250 to 600 ms), so a held ctrl+s sends once.
 export const SEND_REPEAT_MS = 700

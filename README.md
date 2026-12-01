@@ -297,6 +297,7 @@ A plain-text page in the terminal to think on. Write freely, then press `ctrl+s`
 
 - **Plain text.** You can open it in another editor too. The scratchpad reloads it when it changes. If both changed, it keeps its own text and saves the other version beside it as `scratch.<time>.md`.
 - **One window at a time.** A second window opens the page read-only.
+  - If the status line names `scratch.lock`, the window holding the page may have crashed (on a machine whose name has since changed, say). Close any other window that has it open, then remove that folder.
 - **Not synced.** The hub and the folder sync never see the page. You can sync its folder yourself (Syncthing, Dropbox):
   - An edit made on two machines at once becomes that tool's conflict copy.
   - The window's lock (`scratch.lock`) syncs too. While the page is open on one machine, it opens read-only on the other.
