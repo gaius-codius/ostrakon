@@ -37,6 +37,9 @@ export type JotDeps = {
   fetch: (url: string, init: RequestInit) => Promise<Response>
   // Read only for `-`: a caller that leaves stdin open (a hotkey daemon) would otherwise hang jot.
   stdin?: () => ReadableStream<Uint8Array>
+  // Told once the note's file is in place, before the hub post: the scratchpad's ctrl+q waits only
+  // for this, since a session sends a note the hub missed later.
+  written?: () => void
 }
 
 type Settings = { envDir?: string; notesDir?: string; hubUrl?: string; hubToken?: string }
@@ -307,6 +310,10 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
     return { out: [], err: [`ostrakon jot: couldn't save to ${dir}: ${error instanceof Error ? error.message : String(error)}`], code: 1 }
   }
 
+  // The note is saved whatever the caller does with this: a throw mustn't read as not saved.
+  try {
+    deps.written?.()
+  } catch {}
   const saved = project === null ? 'Saved.' : `Saved to ${label}.`
   const out = selection ? [saved, previewOf(note.text)] : [saved]
   // The URL and token as a pair, from one place: the settings' token never goes to the env's URL.

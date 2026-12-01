@@ -138,8 +138,8 @@ export const run = async (env: Record<string, string | undefined>, home: string)
         readOnly={readOnly}
         firstRun={firstRun}
         copy={copy}
-        send={async page => {
-          const result = await send(page, deps(), await folderKey)
+        send={async (page, written) => {
+          const result = await send(page, { ...deps(), written }, await folderKey)
           // The hint follows what this send found, so it never names a project the notes lost.
           if (result.sendTo !== undefined) draw(result.sendTo ?? undefined)
           return result

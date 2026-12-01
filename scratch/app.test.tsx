@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { RGBA, type TextareaRenderable } from '@opentui/core'
 import { testRender } from '@opentui/react/test-utils'
 
-import { keepLine, QUIT_WAIT_MS, readOnlyStatus, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
+import { keepLine, QUIT_SEND_WAIT_MS, QUIT_WAIT_MS, readOnlyStatus, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
 import { type Copied, type Copy, createCopy, TERMINAL_ONLY } from './clipboard.ts'
 import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { PAUSE_MS } from './history.ts'
@@ -31,7 +31,7 @@ type Open = {
   firstRun?: boolean
   // Puts text on the clipboard; by default it notes what it was given and says it worked.
   copy?: Copy
-  send?: (text: string) => Promise<SendResult>
+  send?: (text: string, written: () => void) => Promise<SendResult>
   sendTo?: string
   now?: () => number
   // What ctrl+q does with the page; returns why it couldn't save, or undefined.
@@ -1075,15 +1075,18 @@ test('a copy or cut that went only to the terminal says so, and stays', async ()
   expect(statusLine(t)).toStartWith(STATUS.cutTerminal(6))
 }, 6000)
 
-// ctrl+s with a stand-in for send.ts that answers each send only when told.
+// ctrl+s with a stand-in for send.ts that answers each send only when told; `write[i]` says the
+// i-th send's note is written.
 const heldSender = () => {
   const sent: string[] = []
   const answer: ((result: SendResult) => void)[] = []
-  const send = (text: string) => {
+  const write: (() => void)[] = []
+  const send = (text: string, written: () => void) => {
     sent.push(text)
+    write.push(written)
     return new Promise<SendResult>(resolve => answer.push(resolve))
   }
-  return { sent, answer, send }
+  return { sent, answer, write, send }
 }
 const refused: SendResult = { kind: 'refused', why: 'disk full' }
 const saved: SendResult = { kind: 'saved', saved: 'Saved.' }
@@ -1262,5 +1265,199 @@ test("a key that stops ctrl+q's wait brings the hint back", async () => {
   expect(statusLine(t)).toStartWith(STATUS.quitWaits)
   keys.pressArrow('right')
   await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.hint)
+})
+
+test("ctrl+q while a send hasn't written its note waits for it, and quits once the note is written", async () => {
+  const { write, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('call the plumber', { width: 80, send, onQuit })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.quitWaitsSend)
+  // The hub hasn't answered: the note is in the notes, and that's enough.
+  write[0]?.()
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('ctrl+q while a send runs quits once the send answers, if it never said the note was written', async () => {
+  const { answer, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('call the plumber', { width: 80, send, onQuit })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  answer[0]?.(saved)
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('a send refused while ctrl+q waits on it stops the quit and says why', async () => {
+  const { answer, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('call the plumber', { width: 80, send, onQuit })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  answer[0]?.(refused)
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.notSent('disk full'))
+})
+
+test('ctrl+q waits on a cut and a send together, and quits only once both are done', async () => {
+  const { answer: copied, copy } = heldCopy()
+  const { answer, write, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('alpha beta\ncall the plumber', { width: 80, copy, send, onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressArrow('down')
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.quitWaitsBoth)
+  copied[0]?.(undefined)
+  await settle(t)
+  expect(quits).toEqual([])
+  // The cut's result doesn't replace the waiting line.
+  expect(statusLine(t)).toStartWith(STATUS.quitWaitsBoth)
+  write[0]?.()
+  await settle(t)
+  expect(quits).toEqual([false])
+  answer[0]?.(saved)
+})
+
+test("a send's Saved. while ctrl+q waits on another send keeps the waiting line", async () => {
+  const { answer, write, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('first\nsecond', { width: 80, send, onQuit })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressArrow('down')
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  answer[1]?.(saved)
+  write[1]?.()
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.quitWaitsSend)
+  write[0]?.()
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('another key while ctrl+q waits on a send stops the quit and brings the hint back', async () => {
+  const { write, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('call the plumber', { width: 80, send, onQuit })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  keys.pressArrow('left')
+  write[0]?.()
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.hint)
+})
+
+test(
+  'ctrl+q waits on a send for a bounded time, then asks; a fresh ctrl+q quits without it',
+  async () => {
+    const { send } = heldSender()
+    const { quits, onQuit } = quitter()
+    let clock = 1_000_000
+    const { t, keys } = await open('call the plumber', { width: 100, send, onQuit, now: () => clock })
+    keys.pressKey('s', { ctrl: true })
+    keys.pressKey('q', { ctrl: true })
+    await statusBecomes(t, STATUS.quitSendPending, QUIT_SEND_WAIT_MS + 1000)
+    expect(quits).toEqual([])
+    clock += SEND_REPEAT_MS
+    keys.pressKey('q', { ctrl: true })
+    await settle(t)
+    expect(quits).toEqual([false])
+  },
+  QUIT_SEND_WAIT_MS + 3000,
+)
+
+test(
+  'past the wait, a cut still copying is asked about first, then the send, and the third ctrl+q quits',
+  async () => {
+    const { copy } = heldCopy()
+    const { send } = heldSender()
+    const { quits, onQuit } = quitter()
+    let clock = 1_000_000
+    const { t, keys } = await open('alpha beta\ncall the plumber', { width: 120, copy, send, onQuit, now: () => clock })
+    keys.pressArrow('right', { ctrl: true, shift: true })
+    keys.pressKey('x', { ctrl: true })
+    keys.pressArrow('down')
+    keys.pressKey('s', { ctrl: true })
+    keys.pressKey('q', { ctrl: true })
+    await statusBecomes(t, STATUS.quitCutLost(STATUS.copyStillRunning), QUIT_SEND_WAIT_MS + 1000)
+    clock += SEND_REPEAT_MS
+    keys.pressKey('q', { ctrl: true })
+    await settle(t)
+    expect(statusLine(t)).toStartWith(STATUS.quitSendPending)
+    expect(quits).toEqual([])
+    clock += SEND_REPEAT_MS
+    keys.pressKey('q', { ctrl: true })
+    await settle(t)
+    expect(quits).toEqual([false])
+  },
+  QUIT_SEND_WAIT_MS + 3000,
+)
+
+test(
+  "a ctrl+q held through a send's wait never answers the ask after it; the note written then quits",
+  async () => {
+    const { write, send } = heldSender()
+    const { quits, onQuit } = quitter()
+    let clock = 1_000_000
+    const { t, keys } = await open('call the plumber', { width: 100, send, onQuit, now: () => clock })
+    keys.pressKey('s', { ctrl: true })
+    keys.pressKey('q', { ctrl: true })
+    await statusBecomes(t, STATUS.quitSendPending, QUIT_SEND_WAIT_MS + 1000)
+    // Without the kitty protocol a held key has no repeat flag: presses 30 ms apart.
+    clock += 30
+    keys.pressKey('q', { ctrl: true })
+    await settle(t)
+    expect(quits).toEqual([])
+    write[0]?.()
+    await settle(t)
+    expect(quits).toEqual([false])
+  },
+  QUIT_SEND_WAIT_MS + 3000,
+)
+
+test('a ctrl+q held through a wait that a refused send stopped never quits over the refusal', async () => {
+  const { answer, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  let clock = 1_000_000
+  const { t, keys } = await open('call the plumber', { width: 80, send, onQuit, now: () => clock })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  answer[0]?.(refused)
+  await settle(t)
+  clock += 30
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.notSent('disk full'))
+  // A fresh press quits: the refusal has been seen.
+  clock += SEND_REPEAT_MS
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('a paste while ctrl+q waits on a send stops the quit and brings the hint back', async () => {
+  const { write, send } = heldSender()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('call the plumber', { width: 80, send, onQuit })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await keys.pasteBracketedText('pasted')
+  write[0]?.()
+  await settle(t)
+  expect(quits).toEqual([])
   expect(statusLine(t)).toStartWith(STATUS.hint)
 })

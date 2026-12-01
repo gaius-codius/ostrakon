@@ -57,6 +57,11 @@ export const STATUS = {
   cutFailed: (why: string) => `${GLYPH.problem} Not copied. ctrl+z puts the text back · ${why}`,
   // ctrl+q while a cut's copy runs waits for it, so the cut text isn't lost on the way out.
   quitWaits: 'Copying the cut text, then quitting…',
+  // ctrl+q while a send hasn't written its note waits for it, so the note isn't lost on the way out.
+  quitWaitsSend: 'Sending, then quitting…',
+  quitWaitsBoth: 'Copying the cut text and sending, then quitting…',
+  // Past the wait, ctrl+q asks before quitting with a note not written yet.
+  quitSendPending: `${GLYPH.problem} Not sent yet. ctrl+q again quits without sending`,
   // ctrl+q with cut text in neither the page nor a clipboard asks first.
   copyStillRunning: "the copy didn't finish",
   quitCutLost: (why: string) => `${GLYPH.problem} Cut text not copied. ctrl+q again quits without it · ${why}`,
@@ -73,6 +78,9 @@ export const STATUS = {
 // How long ctrl+q waits on cuts' copies before it asks: one helper's bound and a margin. Copies
 // queued behind one another could take longer each.
 export const QUIT_WAIT_MS = HELPER_MS + 500
+// How long ctrl+q waits on sends before it asks: a send first waits on the starting folder's
+// project, up to three git calls of HELPER_MS each (send.ts folderProjectKey), then writes the note.
+export const QUIT_SEND_WAIT_MS = 3 * HELPER_MS + 500
 
 // The read-only line for a page another window holds, with the lock's path under `home` as `~/…`.
 export const readOnlyStatus = (holder: Holder, home: string) => {
@@ -176,7 +184,8 @@ export type ScratchProps = {
   // terminal was asked, else why not.
   copy: Copy
   // Sends text to ostrakon as a note (send.ts); the status line shows the result.
-  send?: (text: string) => Promise<SendResult>
+  // `written` is called once the note's file is in place, before the hub post.
+  send?: (text: string, written: () => void) => Promise<SendResult>
   // The project a send without @name goes to, as its label; undefined for none.
   sendTo?: string
   // The clock (the undo history, a held ctrl+s), for tests.
@@ -215,6 +224,8 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   const uncopied = useRef<{ text: string; why: string }[]>([])
   // A cut that went only to the terminal while ctrl+q waited: the user hasn't seen it, so ask.
   const unseenTerminalCut = useRef<string>(undefined)
+  // Sends that haven't written their note, or answered, yet: ctrl+q waits for them too.
+  const sendsWriting = useRef(0)
   // The last ctrl+s's text and time: without the kitty protocol a held key has no repeat flag, so
   // the same text again within SEND_REPEAT_MS of the last press is that key held, not a new send.
   const lastSend = useRef<{ text: string; at: number }>(undefined)
@@ -234,14 +245,23 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   const status = news ?? resting
   // A ctrl+q that couldn't save arms the next one to quit without saving; any other key disarms it.
   const quitArmed = useRef(false)
-  // A ctrl+q that asked about cut text arms the next one to quit without it.
+  // A ctrl+q that asked about cut text arms the next one to quit without it; the same for a send
+  // that hadn't written its note.
   const cutAsked = useRef(false)
-  // ctrl+q came while a cut's copy ran: quit once it answers.
+  const sendAsked = useRef(false)
+  // ctrl+q came while a cut's copy or a send ran: quit once they answer.
   const quitWaiting = useRef(false)
   const quitDeadline = useRef<ReturnType<typeof setTimeout>>(undefined)
   const stopWaiting = () => {
     quitWaiting.current = false
     clearTimeout(quitDeadline.current)
+  }
+  // News the user should read first stopped ctrl+q's wait: a ctrl+q held through it doesn't quit
+  // over that news, as a held one never answers an ask.
+  const stoppedByNews = useRef(false)
+  const stopForNews = () => {
+    if (quitWaiting.current) stoppedByNews.current = true
+    stopWaiting()
   }
   // The last ctrl+q press: without the kitty protocol a held key has no repeat flag, so a press this
   // soon after the last one is that key held, and never answers an ask, even one that came later on
@@ -251,6 +271,16 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
   const disarm = () => {
     quitArmed.current = false
     cutAsked.current = false
+    sendAsked.current = false
+    stoppedByNews.current = false
+  }
+  // What ctrl+q waits on: cuts' copies and sends still running.
+  const pending = () => cutsCopying.current + sendsWriting.current
+  // Quits once nothing ctrl+q waits on is left running.
+  const quitIfDone = () => {
+    if (!quitWaiting.current || pending() > 0) return
+    stopWaiting()
+    quit()
   }
   const passing = useRef<ReturnType<typeof setTimeout>>(undefined)
   // Shows news on the status line; a passing one gives way to the hint after a moment.
@@ -294,7 +324,8 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
         else if (why === undefined) uncopied.current = uncopied.current.filter(c => c.text !== text)
         else if (quitWaiting.current) unseenTerminalCut.current = text
       }
-      if (nth === copies.current) {
+      // While ctrl+q waits on a send too, a copy that worked keeps the waiting line.
+      if (nth === copies.current && !(quitWaiting.current && sendsWriting.current > 0 && why === undefined)) {
         disarm()
         const n = count(text)
         if (why === undefined) say({ text: cutting ? STATUS.cut(n) : STATUS.copied(n), tone: 'note' }, true)
@@ -304,10 +335,7 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
         // Only the terminal took it: this stays until the next news, so the user knows to check.
         else say({ text: cutting ? STATUS.cutTerminal(n) : STATUS.copiedTerminal(n), tone: 'note' }, false)
       }
-      if (quitWaiting.current && cutsCopying.current === 0) {
-        stopWaiting()
-        quit()
-      }
+      quitIfDone()
     }
     // A copy that throws still answers: a ctrl+q waiting on it would otherwise wait for ever.
     void copy(text).then(answer, (e: unknown) => answer(e instanceof Error ? e.message : String(e)))
@@ -325,29 +353,49 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
     return undefined
   }
 
-  // ctrl+q: waits for a cut's copy, asks about cut text no clipboard has, then saves and quits, or
-  // asks again when the save fails.
+  // What ctrl+q asks before quitting, if anything: about cut text first, then about a send that
+  // hasn't written its note. Each ask is answered by a fresh ctrl+q, which goes on to the next.
+  const ask = (): Status | undefined => {
+    if (!cutAsked.current) {
+      const cut = cutsCopying.current > 0 ? { text: STATUS.quitCutLost(STATUS.copyStillRunning), tone: 'problem' as const } : cutAsk()
+      if (cut) {
+        cutAsked.current = true
+        return cut
+      }
+    }
+    if (!sendAsked.current && sendsWriting.current > 0) {
+      sendAsked.current = true
+      return { text: STATUS.quitSendPending, tone: 'problem' }
+    }
+    return undefined
+  }
+
+  // ctrl+q: waits for cuts' copies and sends, asks about cut text no clipboard has and notes not
+  // written, then saves and quits, or asks again when the save fails.
   const quit = () => {
-    if (!quitArmed.current && !cutAsked.current) {
-      if (cutsCopying.current > 0) {
+    if (!quitArmed.current) {
+      if (!cutAsked.current && !sendAsked.current && pending() > 0) {
         quitWaiting.current = true
         // The wait is bounded as a whole: past it, ask rather than wait on.
-        quitDeadline.current = setTimeout(() => {
-          if (!quitWaiting.current) return
-          stopWaiting()
-          cutAsked.current = true
-          say({ text: STATUS.quitCutLost(STATUS.copyStillRunning), tone: 'problem' }, false)
-        }, QUIT_WAIT_MS)
-        return say({ text: STATUS.quitWaits, tone: 'note' }, false)
+        quitDeadline.current = setTimeout(
+          () => {
+            if (!quitWaiting.current) return
+            stopWaiting()
+            const next = ask()
+            if (next) say(next, false)
+            else quit()
+          },
+          sendsWriting.current > 0 ? QUIT_SEND_WAIT_MS : QUIT_WAIT_MS,
+        )
+        const line = cutsCopying.current === 0 ? STATUS.quitWaitsSend : sendsWriting.current === 0 ? STATUS.quitWaits : STATUS.quitWaitsBoth
+        return say({ text: line, tone: 'note' }, false)
       }
-      const ask = cutAsk()
-      if (ask) {
-        cutAsked.current = true
-        return say(ask, false)
-      }
+      const next = ask()
+      if (next) return say(next, false)
     }
     const force = quitArmed.current
     cutAsked.current = false
+    sendAsked.current = false
     uncopied.current = []
     unseenTerminalCut.current = undefined
     const why = onQuit(force)
@@ -374,19 +422,40 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       // and not over a refusal still on the status line.
       const refused = result.kind === 'refused' && result.why !== NOTHING
       if (!refused && (nth !== sends.current || refusalShown.current)) return
+      // ctrl+q is waiting on other sends or cuts: its line stays until it quits.
+      if (!refused && quitWaiting.current) return
       disarm()
       if (result.kind === 'saved') say({ text: STATUS.sent(result.saved, result.hub), tone: 'note' }, result.hub === undefined)
       else if (result.why === NOTHING) say({ text: STATUS.nothingToSend, tone: 'note' }, true)
       else {
-        // The user reads this before the page quits: it stops a quit waiting on a cut's copy.
-        stopWaiting()
+        // The user reads this before the page quits: it stops a quit waiting on a cut's copy or a send.
+        stopForNews()
         say({ text: STATUS.notSent(result.why), tone: 'problem' }, false)
         refusalShown.current = true
       }
     }
     if (text.trim() === '') return answer({ kind: 'refused', why: NOTHING })
     say({ text: STATUS.sending, tone: 'note' }, false)
-    send(text).then(answer, (e: unknown) => answer({ kind: 'refused', why: e instanceof Error ? e.message : String(e) }))
+    // Counted until its note is written or it answers, whichever comes first.
+    sendsWriting.current++
+    let writing = true
+    const written = () => {
+      if (!writing) return
+      writing = false
+      sendsWriting.current--
+      // The ask past the wait no longer holds once the note is written: quit as the wait would have.
+      if (sendAsked.current && pending() === 0) {
+        sendAsked.current = false
+        return quit()
+      }
+      quitIfDone()
+    }
+    const settled = (result: SendResult) => {
+      // Answered first, so a refusal stops a waiting ctrl+q before it could quit.
+      answer(result)
+      written()
+    }
+    send(text, written).then(settled, (e: unknown) => settled({ kind: 'refused', why: e instanceof Error ? e.message : String(e) }))
   }
 
   // Where the cursor was left, once the text is in.
@@ -414,8 +483,8 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       event => {
         disarm()
         const next = statusOf(event)
-        // A problem is read before the page quits: it stops a quit waiting on a cut's copy.
-        if (next.tone === 'problem') stopWaiting()
+        // A problem is read before the page quits: it stops a quit waiting on a cut's copy or a send.
+        if (next.tone === 'problem') stopForNews()
         say(next, isPassing(event))
       },
     )
@@ -435,7 +504,7 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
       // Every press counts, a wait's too: a key held through the wait never answers the ask after it.
       lastQuitAt.current = at
       if (quitWaiting.current) return
-      if ((quitArmed.current || cutAsked.current) && held) return
+      if ((quitArmed.current || cutAsked.current || sendAsked.current || stoppedByNews.current) && held) return
       return quit()
     }
     // Any other key answers no to an ask, and stops a quit waiting on a cut's copy.
@@ -509,8 +578,10 @@ export function Scratch({ initial, cursor, readOnly, firstRun, copy, send, sendT
         onPaste={(event: PasteEvent) => {
           const a = area.current
           event.preventDefault()
-          // A paste is news from the user too: it answers no to an ask and stops a waiting quit.
+          // A paste is news from the user too: it answers no to an ask and stops a waiting quit, and
+          // the waiting line goes with it.
           disarm()
+          if (quitWaiting.current) setStatus(undefined)
           stopWaiting()
           if (!a || readOnly) return
           // A paste is a step of its own: the typing before it closes first.
