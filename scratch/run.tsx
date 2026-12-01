@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { type CliRenderer, createCliRenderer } from '@opentui/core'
 import { createRoot } from '@opentui/react'
 
-import { STATUS, Scratch } from './app.tsx'
+import { readOnlyStatus, STATUS, Scratch } from './app.tsx'
 import { createCopy } from './clipboard.ts'
 import { killHelpers } from './helper.ts'
 import { createKeeper, type Editor, type KeeperEvent, type Opened, openPage } from './keeper.ts'
@@ -80,7 +80,7 @@ export const run = async (env: Record<string, string | undefined>, home: string)
   try {
     const taken = await takeLock(dir)
     if (taken.isOwner) release = taken.release
-    else readOnly = taken.holder.isHere ? STATUS.readOnlyHere : STATUS.readOnlyOn(taken.holder.host)
+    else readOnly = readOnlyStatus(taken.holder, home)
   } catch (e) {
     readOnly = STATUS.readOnlyNoLock(message(e))
   }

@@ -20,8 +20,11 @@ export type Lookup = (pid: number) => Promise<ProcessState | undefined>
 
 export type Me = { pid: number; host: string; lookup: Lookup; now: () => number }
 
-// Who holds the page, for the status line: another window here, or one on another machine.
-export type Holder = { host: string; isHere: boolean }
+// Who holds the page, for the status line: another window here, or one on another machine. `lock`
+// is the lock's path when its owner can't be confirmed alive (another host's, or a failed lookup),
+// so the status line can name it: a lock a crash left there would otherwise keep the page read-only
+// for good.
+export type Holder = { host: string; isHere: boolean; lock?: string }
 export type Taken = { isOwner: true; release: () => void } | { isOwner: false; holder: Holder }
 
 type Owner = { token: string; pid: number; host: string; started: string }
@@ -87,21 +90,32 @@ const clear = (path: string, why: string) => {
   return true
 }
 
-// The abandoned instance a lock is (its dead owner's token, or the mtime of an old ownerless one),
-// or undefined while it may be in use, or that can't be told.
-const abandonedAs = async (path: string, self: Me): Promise<string | undefined> => {
+// What a lock is: abandoned (named by its dead owner's token, or the mtime of an old ownerless
+// one), in use (its owner confirmed running, or an ownerless one still young), or unknown: its owner
+// can't be confirmed alive or gone.
+type Verdict = { is: 'abandoned'; instance: string } | { is: 'inUse' } | { is: 'unknown' }
+
+const judge = async (path: string, self: Me): Promise<Verdict> => {
   const owner = readOwner(path)
   if (!owner) {
     const made = madeAt(path)
-    return made !== undefined && self.now() - made > OWNERLESS_MS ? `ownerless${made}` : undefined
+    return made !== undefined && self.now() - made > OWNERLESS_MS ? { is: 'abandoned', instance: `ownerless${made}` } : { is: 'inUse' }
   }
   // Another machine's processes can't be looked up from here (the folder may be synced).
-  if (owner.host !== self.host) return undefined
+  if (owner.host !== self.host) return { is: 'unknown' }
   const state = await self.lookup(owner.pid).catch(() => undefined)
-  if (state === undefined) return undefined
-  if (!state.isRunning) return owner.token
-  // The pid is running: it's the owner unless its start time says the pid was reused.
-  return owner.started !== '' && state.started !== owner.started ? owner.token : undefined
+  if (state === undefined) return { is: 'unknown' }
+  if (!state.isRunning) return { is: 'abandoned', instance: owner.token }
+  // The pid is running: it's the owner unless its start time says the pid was reused. With no start
+  // time written, a running pid may be the owner or a reuse.
+  if (owner.started === '') return { is: 'unknown' }
+  return state.started !== owner.started ? { is: 'abandoned', instance: owner.token } : { is: 'inUse' }
+}
+
+// The abandoned instance a lock is, or undefined while it may be in use, or that can't be told.
+const abandonedAs = async (path: string, self: Me): Promise<string | undefined> => {
+  const verdict = await judge(path, self)
+  return verdict.is === 'abandoned' ? verdict.instance : undefined
 }
 
 // The instance a lock is now, as abandonedAs names it, read again just before it's cleared: a lock
@@ -159,18 +173,32 @@ export const takeLock = async (dir: string, self: Me = me()): Promise<Taken> => 
   const token = randomTag()
   const owner = `${token} ${self.pid} ${self.host} ${started}\n`
   // Twice: once as it is, once after clearing an abandoned lock.
+  // The last verdict, and the lock instance it was about.
+  let verdict: Verdict | undefined
+  let judged: string | undefined
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (tryTake(path, owner)) {
       return { isOwner: true, release: () => release(path, token) }
     }
-    const instance = await abandonedAs(path, self)
-    if (instance === undefined) break
-    await takeOver(path, instance, owner, self)
+    const before = instanceAt(path)
+    const seen = await judge(path, self)
+    if (seen.is !== 'abandoned') {
+      verdict = seen
+      judged = before
+      break
+    }
+    await takeOver(path, seen.instance, owner, self)
   }
   // Once more: the holder may have quit, or a takeover cleared the lock, since the last try.
   if (tryTake(path, owner)) return { isOwner: true, release: () => release(path, token) }
+  // Judged again if the lock changed hands since (its holder quit and another window took it while
+  // the lookup ran), so the line never tells anyone to remove a lock it didn't look at.
+  if (verdict === undefined || instanceAt(path) !== judged) verdict = await judge(path, self)
   const holder = readOwner(path)
-  return { isOwner: false, holder: { host: holder?.host ?? self.host, isHere: (holder?.host ?? self.host) === self.host } }
+  const host = holder?.host ?? self.host
+  // Only a lock whose owner was confirmed running goes unnamed. One still abandoned after two
+  // takeovers (it can't be moved: no permission) is named too.
+  return { isOwner: false, holder: verdict.is === 'inUse' ? { host, isHere: host === self.host } : { host, isHere: host === self.host, lock: path } }
 }
 
 // Gives the lock back if it's still ours. Synchronous: it runs on every exit path, `process.exit`
