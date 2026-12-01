@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { RGBA, type TextareaRenderable } from '@opentui/core'
 import { testRender } from '@opentui/react/test-utils'
 
-import { keepLine, readOnlyStatus, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
-import { type Copy, createCopy } from './clipboard.ts'
+import { keepLine, QUIT_WAIT_MS, readOnlyStatus, SEND_REPEAT_MS, Scratch, STATUS } from './app.tsx'
+import { type Copied, type Copy, createCopy, TERMINAL_ONLY } from './clipboard.ts'
 import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { PAUSE_MS } from './history.ts'
 import { KEY_HELP } from './keys.ts'
@@ -935,4 +935,332 @@ test('the hint names the project a send goes to', async () => {
   await setup?.dispose()
   const unfiled = await open('', { width: 80, send })
   expect(statusLine(unfiled.t)).toStartWith(STATUS.hint + STATUS.sendTo(undefined))
+})
+
+// A copy that answers only when told: `answer[i]` answers the i-th copy.
+const heldCopy = () => {
+  const answer: ((why: Copied) => void)[] = []
+  const copy: Copy = () => new Promise(resolve => answer.push(resolve))
+  return { answer, copy }
+}
+// ctrl+q's calls to onQuit, each with its force flag.
+const quitter = () => {
+  const quits: boolean[] = []
+  return { quits, onQuit: (_: Editor, force: boolean) => void quits.push(force) }
+}
+
+test("ctrl+q while a cut's copy runs waits for it, and quits once the copy is done", async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('alpha beta', { width: 80, copy, onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.quitWaits)
+  answer[0]?.(undefined)
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test("ctrl+q while a cut's copy runs asks once the copy fails; ctrl+q again quits without the text", async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  let clock = 1_000_000
+  const { t, keys } = await open('alpha beta', { width: 100, copy, onQuit, now: () => clock })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  // The copy fails a while after ctrl+q, and the ask shows then.
+  clock += SEND_REPEAT_MS / 2
+  answer[0]?.('wl-copy exited 1')
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.quitCutLost('wl-copy exited 1'))
+  // A held ctrl+q doesn't answer the ask: presses 30 ms apart.
+  clock += SEND_REPEAT_MS / 2 - 30
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+  // A fresh press answers it, however soon after the ask showed.
+  clock += SEND_REPEAT_MS
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('a fresh ctrl+q answers the cut ask that showed on its own, even soon after it showed', async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  let clock = 1_000_000
+  const { t, keys } = await open('alpha beta', { width: 100, copy, onQuit, now: () => clock })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  clock += 1000
+  answer[0]?.('wl-copy exited 1')
+  await settle(t)
+  clock += 100
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('ctrl+q after a cut whose copy failed asks first, unless ctrl+z put the text back', async () => {
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('alpha beta', { width: 100, copy: async () => 'wl-copy exited 1', onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.quitCutLost('wl-copy exited 1'))
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test("ctrl+q while a cut's copy runs asks when the copy went only to the terminal", async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('alpha beta', { width: 100, copy, onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  answer[0]?.(TERMINAL_ONLY)
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.quitCutTerminal(6))
+})
+
+test("another key while ctrl+q waits on a cut's copy stops the quit", async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('alpha beta', { width: 80, copy, onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await keys.typeText('X')
+  answer[0]?.(undefined)
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.cut(6))
+})
+
+test('ctrl+q while a plain copy runs quits at once: the text is still in the page', async () => {
+  const { copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('alpha beta', { width: 80, copy, onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('c', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test('a copy or cut that went only to the terminal says so, and stays', async () => {
+  const copy = createCopy({ env: {}, platform: 'linux', osc: () => true })
+  const { t, keys } = await open('alpha beta', { width: 80, copy })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('c', { ctrl: true })
+  await statusBecomes(t, STATUS.copiedTerminal(6), 1000)
+  keys.pressKey('x', { ctrl: true })
+  await statusBecomes(t, STATUS.cutTerminal(6), 1000)
+  await Bun.sleep(3300)
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.cutTerminal(6))
+}, 6000)
+
+// ctrl+s with a stand-in for send.ts that answers each send only when told.
+const heldSender = () => {
+  const sent: string[] = []
+  const answer: ((result: SendResult) => void)[] = []
+  const send = (text: string) => {
+    sent.push(text)
+    return new Promise<SendResult>(resolve => answer.push(resolve))
+  }
+  return { sent, answer, send }
+}
+const refused: SendResult = { kind: 'refused', why: 'disk full' }
+const saved: SendResult = { kind: 'saved', saved: 'Saved.' }
+
+test("an earlier send's refusal reaches the status line after a later send saved", async () => {
+  const { sent, answer, send } = heldSender()
+  const { t, keys } = await open('first\nsecond', { width: 80, send })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressArrow('down')
+  keys.pressKey('s', { ctrl: true })
+  expect(sent).toEqual(['first', 'second'])
+  answer[1]?.(saved)
+  await settle(t)
+  expect(statusLine(t)).toStartWith('Saved.')
+  answer[0]?.(refused)
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.notSent('disk full'))
+})
+
+test("a later send's Saved. doesn't replace an earlier send's refusal", async () => {
+  const { answer, send } = heldSender()
+  const { t, keys } = await open('first\nsecond', { width: 80, send })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressArrow('down')
+  keys.pressKey('s', { ctrl: true })
+  answer[0]?.(refused)
+  await settle(t)
+  answer[1]?.(saved)
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.notSent('disk full'))
+})
+
+test("after a refusal, the next ctrl+s's Saved. shows", async () => {
+  const { answer, send } = heldSender()
+  const { t, keys } = await open('first\nsecond', { width: 80, send })
+  keys.pressKey('s', { ctrl: true })
+  answer[0]?.(refused)
+  await settle(t)
+  keys.pressArrow('down')
+  keys.pressKey('s', { ctrl: true })
+  answer[1]?.(saved)
+  await settle(t)
+  expect(statusLine(t)).toStartWith('Saved.')
+})
+
+test("without the kitty protocol, a ctrl+q held through a cut's copy never answers the ask that follows", async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  let clock = 1_000_000
+  const { t, keys } = await open('alpha beta', { width: 100, copy, onQuit, now: () => clock })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  // A legacy terminal's auto-repeat: plain presses, 30 ms apart, through the copy's 2 s.
+  for (let n = 0; n < 70; n += 1) {
+    keys.pressKey('q', { ctrl: true })
+    clock += 30
+  }
+  answer[0]?.('wl-copy exited 1')
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.quitCutLost('wl-copy exited 1'))
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+})
+
+test('a cut whose copy failed still asks after a redo takes its text out again', async () => {
+  const { quits, onQuit } = quitter()
+  const { t, keys, area } = await open('alpha beta', { width: 100, copy: async () => 'wl-copy exited 1', onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  expect(area().plainText).toBe('')
+  // beta back; alpha still lost, so ctrl+q asks.
+  keys.pressKey('z', { ctrl: true })
+  await settle(t)
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+  // beta out again, alpha typed back: beta is the lost one now.
+  keys.pressKey('y', { ctrl: true })
+  await keys.typeText('alpha ')
+  await settle(t)
+  expect(area().plainText).toBe('alpha ')
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([])
+  expect(statusLine(t)).toStartWith(STATUS.quitCutLost('wl-copy exited 1'))
+})
+
+test(
+  "ctrl+q waits on cuts' copies for a bounded time, then asks",
+  async () => {
+    const { copy } = heldCopy()
+    const { quits, onQuit } = quitter()
+    const { t, keys } = await open('alpha beta', { width: 100, copy, onQuit })
+    keys.pressArrow('right', { ctrl: true, shift: true })
+    keys.pressKey('x', { ctrl: true })
+    keys.pressKey('q', { ctrl: true })
+    await settle(t)
+    expect(statusLine(t)).toStartWith(STATUS.quitWaits)
+    await statusBecomes(t, STATUS.quitCutLost(STATUS.copyStillRunning), QUIT_WAIT_MS + 1000)
+    expect(quits).toEqual([])
+  },
+  QUIT_WAIT_MS + 3000,
+)
+
+test("a paste while ctrl+q waits on a cut's copy stops the quit", async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('alpha beta', { width: 80, copy, onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await keys.pasteBracketedText('pasted')
+  answer[0]?.(undefined)
+  await settle(t)
+  expect(quits).toEqual([])
+})
+
+test("a later send's Saved. shows once other news has replaced the refusal", async () => {
+  const { answer, send } = heldSender()
+  const { t, keys, ready } = await open('first\nsecond', { width: 80, send })
+  keys.pressKey('s', { ctrl: true })
+  keys.pressArrow('down')
+  keys.pressKey('s', { ctrl: true })
+  answer[0]?.(refused)
+  await settle(t)
+  ready.show?.({ kind: 'failed', why: 'disk full' })
+  await settle(t)
+  answer[1]?.(saved)
+  await settle(t)
+  expect(statusLine(t)).toStartWith('Saved.')
+})
+
+test('a cut whose copy failed, cut again and copied, no longer holds ctrl+q', async () => {
+  const answers: Copied[] = ['wl-copy exited 1', undefined]
+  const { quits, onQuit } = quitter()
+  const { t, keys } = await open('alpha beta', { width: 100, copy: async () => answers.shift(), onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  keys.pressKey('z', { ctrl: true })
+  keys.pressKey('a', { ctrl: true })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.cut(6))
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(quits).toEqual([false])
+})
+
+test("a failed save while ctrl+q waits on a cut's copy stops the quit, so it's read first", async () => {
+  const { answer, copy } = heldCopy()
+  const { quits, onQuit } = quitter()
+  const { t, keys, ready } = await open('alpha beta', { width: 80, copy, onQuit })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  ready.show?.({ kind: 'failed', why: 'disk full' })
+  answer[0]?.(undefined)
+  await settle(t)
+  expect(quits).toEqual([])
+})
+
+test("a key that stops ctrl+q's wait brings the hint back", async () => {
+  const { copy } = heldCopy()
+  const { t, keys } = await open('alpha beta', { width: 80, copy })
+  keys.pressArrow('right', { ctrl: true, shift: true })
+  keys.pressKey('x', { ctrl: true })
+  keys.pressKey('q', { ctrl: true })
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.quitWaits)
+  keys.pressArrow('right')
+  await settle(t)
+  expect(statusLine(t)).toStartWith(STATUS.hint)
 })

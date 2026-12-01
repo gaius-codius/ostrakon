@@ -4,7 +4,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { copyTools, createCopy } from './clipboard.ts'
+import { copyTools, createCopy, TERMINAL_ONLY } from './clipboard.ts'
 import { cleanUp, fakeTool, hanging, leftBehind, lingering, pids } from './fake-tools.ts'
 import { runHelper } from './helper.ts'
 
@@ -69,13 +69,13 @@ test('a copy sends OSC 52 and runs the tools, the clipboard and the primary sele
   expect(runs).toEqual([['wl-copy', '-p'], ['wl-copy']])
 })
 
-test("a copy fails with the clipboard tool's reason; a missing tool is fine when OSC 52 went out", async () => {
+test("a copy fails with the clipboard tool's reason; with a missing tool, OSC 52 alone counts as gone through the terminal only", async () => {
   const copy = (sent: boolean, why: string, env = { WAYLAND_DISPLAY: 'w' }) =>
     createCopy({ env, platform: 'linux', osc: () => sent, run: async cmd => (cmd.length === 1 ? why : undefined) })('x')
   expect(await copy(true, "wl-copy didn't finish in 2 s")).toBe("wl-copy didn't finish in 2 s")
-  expect(await copy(true, 'wl-copy not found')).toBeUndefined()
+  expect(await copy(true, 'wl-copy not found')).toBe(TERMINAL_ONLY)
   expect(await copy(false, 'wl-copy not found')).toBe('wl-copy not found')
-  expect(await copy(true, 'unused', {} as { WAYLAND_DISPLAY: string })).toBeUndefined()
+  expect(await copy(true, 'unused', {} as { WAYLAND_DISPLAY: string })).toBe(TERMINAL_ONLY)
   expect(await copy(false, 'unused', {} as { WAYLAND_DISPLAY: string })).toBe("no clipboard tool here, and the terminal doesn't take OSC 52")
 })
 

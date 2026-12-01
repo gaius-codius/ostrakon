@@ -16,7 +16,14 @@ export const copyTools = (env: Env, platform: string): string[][] => {
   return []
 }
 
-export type Copy = (text: string) => Promise<string | undefined>
+// A copy that went out only through the terminal (OSC 52), with no clipboard tool to take it: the
+// terminal or a multiplexer may have dropped it, so the page says to check.
+export const TERMINAL_ONLY = { terminalOnly: true } as const
+
+// Undefined when the text is on the clipboard, TERMINAL_ONLY when only the terminal was asked, else
+// why not.
+export type Copied = string | undefined | typeof TERMINAL_ONLY
+export type Copy = (text: string) => Promise<Copied>
 
 type CopyDeps = {
   env: Env
@@ -26,24 +33,25 @@ type CopyDeps = {
   run?: typeof runHelper
 }
 
-// Copies the text; undefined when it's on the clipboard, else why not. One copy at a time, so a
-// slow tool can't put an older copy on the clipboard after a newer one.
+// Copies the text (Copied says how it went). One copy at a time, so a slow tool can't put an older
+// copy on the clipboard after a newer one.
 export const createCopy = ({ env, platform, osc, run = runHelper }: CopyDeps): Copy => {
-  const once = async (text: string) => {
+  const once = async (text: string): Promise<Copied> => {
     let sent = false
     try {
       sent = osc(text)
     } catch {}
     const [main, ...others] = copyTools(env, platform)
-    if (!main) return sent ? undefined : "no clipboard tool here, and the terminal doesn't take OSC 52"
+    if (!main) return sent ? TERMINAL_ONLY : "no clipboard tool here, and the terminal doesn't take OSC 52"
     // The primary selection is a bonus: the clipboard's tool decides.
     const extras = others.map(cmd => run(cmd, text, env))
     let why = await run(main, text, env)
     // Wayland without wl-copy: XWayland's clipboard is the same one.
     if (why === `${main[0]} not found` && main[0] === 'wl-copy' && env.DISPLAY) why = await run(XCLIP, text, env)
     await Promise.all(extras)
-    // A missing tool is no failure when OSC 52 went out instead.
-    if (why === undefined || (sent && why.endsWith(' not found'))) return undefined
+    if (why === undefined) return undefined
+    // A missing tool is no failure when OSC 52 went out instead, but nothing confirms it arrived.
+    if (sent && why.endsWith(' not found')) return TERMINAL_ONLY
     return why
   }
   let queue: Promise<unknown> = Promise.resolve()
