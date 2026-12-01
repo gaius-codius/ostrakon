@@ -552,6 +552,17 @@ describe('model', () => {
     }
   })
 
+  test("after the first, a status that can't keep its own count goes whole (#200)", () => {
+    const hub: [string, string] = ['hub refused: too long: a note holds at most 64 KB · 1 queued', 'w']
+    const mirror: [string, string] = ['mirror unavailable · 2 queued', 'w']
+    expect(fitStatuses([hub, mirror], 38).map(([text]) => text)).toEqual(['too long: a… · 1 queued'])
+    // With room for both, each keeps its own count.
+    const both = fitStatuses([hub, mirror], 60).map(([text]) => text)
+    expect(both).toHaveLength(2)
+    for (const text of both) expect(text).toMatch(/· \d+ queued$/)
+    expect(both[1]).toMatch(/· 2 queued$/)
+  })
+
   test('statuses get room past half the line when a status would fall short of its own width (#200)', () => {
     const refusal: [string, string] = ['hub refused: too long: a note holds at most 64 KB · 1 queued', 'w']
     const picked: [string, string] = ['1 picked', 'a']
@@ -568,12 +579,12 @@ describe('model', () => {
 
   test('a long refusal leaves the kept-note status its room (#190)', () => {
     const refusal: [string, string] = ['hub refused: too long: a note holds at most 64 KB · 1 queued', 'w']
-    const kept: [string, string] = ['refused edit kept as a new note', 'w']
+    const kept: [string, string] = ['edit kept as a new note', 'w']
     const room = statusRoom([refusal, kept], 72, 15)
     const fitted = fitStatuses([refusal, kept], room).map(([text]) => text)
     expect(fitted).toHaveLength(2)
     expect(fitted[0]).toMatch(/· 1 queued$/)
-    expect(fitted[1]?.startsWith('refused edit')).toBe(true)
+    expect(fitted[1]).toBe('edit kept as a new note')
     expect(fitted.reduce((sum, text) => sum + cells(text) + 2, -2)).toBeLessThanOrEqual(room)
     // With room to spare, both whole.
     expect(fitStatuses([refusal, kept], 200).map(([text]) => text)).toEqual([refusal[0], kept[0]])

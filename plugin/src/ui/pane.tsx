@@ -546,8 +546,8 @@ const Footer = ({ el, view }: { el: E; view: PaneView }) => {
   const { Box, Text } = el
   const { pane, focus } = view
   const statuses: [string, string][] = []
-  if (pane.picks.length > 0 && focus.kind === 'line')
-    statuses.push([`${pane.picks.length} picked${view.picksHidden > 0 ? ` (${view.picksHidden} hidden)` : ''}`, COLOUR.accent])
+  const picked = `${pane.picks.length} picked`
+  if (pane.picks.length > 0 && focus.kind === 'line') statuses.push([`${picked}${view.picksHidden > 0 ? ` (${view.picksHidden} hidden)` : ''}`, COLOUR.accent])
   if (view.problems.length > 0 && focus.kind !== 'line')
     statuses.push([`${view.problems.length} unreadable file${view.problems.length === 1 ? '' : 's'}`, COLOUR.problem])
   for (const status of view.syncStatus) statuses.push([status, COLOUR.offline])
@@ -558,7 +558,13 @@ const Footer = ({ el, view }: { el: E; view: PaneView }) => {
   const all: [string, string][] = focus.kind === 'unfocused' ? TEXT.unfocused : footerPairs(view.keys)
   const keySheet = all.find(isSheetPair)
   // Statuses are cut, never wrapped, and leave room for `i keys` (two gaps: the spacer's and its own).
-  const shown = fitStatuses(statuses, statusRoom(statuses, view.width, keySheet ? 2 + cells(keySheet.join(' ')) : 0))
+  const keysCells = keySheet ? 2 + cells(keySheet.join(' ')) : 0
+  const fit = (list: [string, string][]) => fitStatuses(list, statusRoom(list, view.width, keysCells))
+  // A sync status that loses its queued count to `(2 hidden)` gets it back: the picks say only `2 picked`.
+  const counted = (list: [string, string][]) => list.filter(([text]) => / · \d+ queued$/.test(text)).length
+  const full = fit(statuses)
+  const short = statuses.map(([text, colour]): [string, string] => (text.startsWith(`${picked} (`) ? [picked, colour] : [text, colour]))
+  const shown = counted(full) < counted(statuses) && counted(fit(short)) > counted(full) ? fit(short) : full
   const lead = shown.map(([text]) => text).join('  ')
   const legend: [string, string] | undefined = view.showLegend && !view.isInline ? [TEXT.legend, ''] : undefined
   // The spacer before `i keys` takes one more gap than fitFooter counts.

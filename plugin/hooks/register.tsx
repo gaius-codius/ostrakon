@@ -311,8 +311,11 @@ const setSyncState = ($: EngineInterface, syncing: Syncing, fn: (state: SyncStat
 const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
   local: () => read($, notes),
   // A local revision any sync holds refused is kept as a new note before a newer copy replaces it,
-  // whichever sync brought that copy (#190).
-  absorb: async incoming => store.absorb(await storeIO($), incoming, local => syncs.some(other => other.sync.holds(local))),
+  // whichever sync brought that copy, and whichever session saw the refusal (#190).
+  absorb: async incoming => {
+    await Promise.all(syncs.map(other => other.sync.ready(syncIO($, other))))
+    return store.absorb(await storeIO($), incoming, local => syncs.some(other => other.sync.holds(local)))
+  },
   load: async () => {
     const path = await syncCachePath($, syncing)
     return (await $.fs.exists(path)) ? String(await $.fs.read(path)) : undefined
@@ -322,7 +325,11 @@ const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
     await $.process.run(['mkdir', '-p', path.replace(/\/[^/]+$/, '')])
     const tmp = `${path}.${Math.random().toString(36).slice(2)}.tmp`
     await $.fs.write(tmp, text)
-    await $.process.run(['mv', '-f', tmp, path])
+    const moved = await $.process.run(['mv', '-f', tmp, path])
+    if (moved.exitCode !== 0) {
+      await $.process.run(['rm', '-f', tmp]).catch(() => undefined)
+      throw new Error(`couldn't save ${path}: ${moved.stderr.trim()}`)
+    }
   },
   status: async status => {
     // A refusal (a wrong token, a note the hub won't take) goes in the load report too; being

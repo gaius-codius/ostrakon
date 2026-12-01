@@ -44,6 +44,27 @@ export const ulid = (now: number, random: (n: number) => Uint8Array = cryptoRand
   return encodeTime(now) + lastRandom
 }
 
+// The same ULID for the same time and seed on every machine (cyrb53 of the seed, twice, for its
+// 80 bits): a note made in two places from one thing is one note (store.ts keepAsNew).
+export const ulidOf = (ms: number, seed: string) => {
+  const bits = (salt: number) => {
+    let h1 = 0xdeadbeef ^ salt
+    let h2 = 0x41c6ce57 ^ salt
+    for (let i = 0; i < seed.length; i++) {
+      const c = seed.charCodeAt(i)
+      h1 = Math.imul(h1 ^ c, 2654435761)
+      h2 = Math.imul(h2 ^ c, 1597334677)
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+    return [h1 >>> 0, h2 >>> 0]
+  }
+  const words = [...bits(1), ...bits(2)]
+  // 16 characters of 5 bits from the four 32-bit words.
+  const chars = Array.from({ length: 16 }, (_, i) => ALPHABET[((words[i % 4] ?? 0) >>> ((Math.floor(i / 4) * 5) % 28)) & 31])
+  return encodeTime(Math.max(0, ms)) + chars.join('')
+}
+
 export const ulidTime = (id: string) =>
   id
     .slice(0, 10)

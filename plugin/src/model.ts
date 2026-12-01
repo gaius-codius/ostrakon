@@ -859,7 +859,12 @@ export const fitStatuses = (statuses: [string, string][], room: number) => {
   return statuses.flatMap((status, i): [string, string][] => {
     const [text, colour] = status
     const after = statuses.slice(i + 1).reduce((sum, next) => sum + (askOf(next) > 0 ? askOf(next) + 2 : 0), 0)
-    const fitted = cutStatus(text, Math.min(left, Math.max(askOf(status), left - after)))
+    const cutTo = cutStatus(text, Math.min(left, Math.max(askOf(status), left - after)))
+    // After the first, a status that can't keep its own count, or a few cells of what it says, goes
+    // whole rather than read as another's (#200).
+    const hasCount = / · \d+ queued$/.test(text)
+    const isWhole = cutTo === text || (hasCount ? / · \d+ queued$/.test(cutTo) : cells(cutTo) > REASON_MIN)
+    const fitted = i > 0 && !isWhole ? '' : cutTo
     left -= cells(fitted) + 2
     return fitted === '' ? [] : [[fitted, colour]]
   })
