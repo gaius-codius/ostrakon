@@ -173,25 +173,31 @@ export const takeLock = async (dir: string, self: Me = me()): Promise<Taken> => 
   const token = randomTag()
   const owner = `${token} ${self.pid} ${self.host} ${started}\n`
   // Twice: once as it is, once after clearing an abandoned lock.
+  // The last verdict, and the lock instance it was about.
   let verdict: Verdict | undefined
+  let judged: string | undefined
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (tryTake(path, owner)) {
       return { isOwner: true, release: () => release(path, token) }
     }
+    const before = instanceAt(path)
     const seen = await judge(path, self)
     if (seen.is !== 'abandoned') {
       verdict = seen
+      judged = before
       break
     }
     await takeOver(path, seen.instance, owner, self)
   }
   // Once more: the holder may have quit, or a takeover cleared the lock, since the last try.
   if (tryTake(path, owner)) return { isOwner: true, release: () => release(path, token) }
+  // Judged again if the lock changed hands since (its holder quit and another window took it while
+  // the lookup ran), so the line never tells anyone to remove a lock it didn't look at.
+  if (verdict === undefined || instanceAt(path) !== judged) verdict = await judge(path, self)
   const holder = readOwner(path)
   const host = holder?.host ?? self.host
   // Only a lock whose owner was confirmed running goes unnamed. One still abandoned after two
   // takeovers (it can't be moved: no permission) is named too.
-  verdict ??= await judge(path, self)
   return { isOwner: false, holder: verdict.is === 'inUse' ? { host, isHere: host === self.host } : { host, isHere: host === self.host, lock: path } }
 }
 

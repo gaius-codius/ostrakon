@@ -84,6 +84,26 @@ test("an owner that can't be looked up, or one on another machine, keeps the loc
   expect(elsewhere).toEqual({ isOwner: false, holder: { host: 'here', isHere: false, lock } })
 })
 
+test('a lock that changes hands while its owner is looked up is judged again before it is named', async () => {
+  const dir = temp()
+  await takeLock(dir, self(10, world({ 10: { isRunning: true, started: 'a' } })))
+  const old = ownerFile(dir)
+  // The lookup of 10 fails; meanwhile 10 quits and 12 takes the lock, and 12 is confirmed running.
+  let handedOver = false
+  const lookup: Lookup = async pid => {
+    if (pid === 10 && !handedOver) {
+      handedOver = true
+      rmSync(join(dir, LOCK), { recursive: true })
+      mkdirSync(join(dir, LOCK))
+      writeFileSync(join(dir, LOCK, 'owner'), 'ctoken000000 12 here c\n')
+      return undefined
+    }
+    return ({ 11: { isRunning: true, started: 'b' }, 12: { isRunning: true, started: 'c' } } as Record<number, ProcessState>)[pid]
+  }
+  expect(old).toContain(' 10 here a')
+  expect(await takeLock(dir, self(11, lookup))).toEqual({ isOwner: false, holder: { host: 'here', isHere: true } })
+})
+
 test('a young lock with no owner file is in use: not named', async () => {
   const dir = temp()
   mkdirSync(join(dir, LOCK))

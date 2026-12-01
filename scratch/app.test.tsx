@@ -483,16 +483,16 @@ test('typing reports each change to the keeper', async () => {
 
 test("read-only on a lock whose owner can't be confirmed alive: the status line names the lock", async () => {
   const lock = '/home/me/.local/share/ostrakon/scratch/scratch.lock'
-  const here = readOnlyStatus({ host: 'box', isHere: true, lock }, '/home/me')
-  expect(here).toBe('Read-only: open in another window? If not, remove ~/.local/share/ostrakon/scratch/scratch.lock')
-  expect(readOnlyStatus({ host: 'old-name', isHere: false, lock }, '/home/me')).toBe(
-    'Read-only: open on old-name? If not, remove ~/.local/share/ostrakon/scratch/scratch.lock',
-  )
+  const named = 'Read-only. No other window? Remove ~/.local/share/ostrakon/scratch/scratch.lock'
+  expect(readOnlyStatus({ host: 'box', isHere: true, lock }, '/home/me')).toBe(named)
+  // Another host's lock says the same: its name may be the one this machine had before.
+  expect(readOnlyStatus({ host: 'old-name', isHere: false, lock }, '/home/me')).toBe(named)
   // Outside the home folder, or a home that only shares a prefix, the path stays whole.
   expect(readOnlyStatus({ host: 'box', isHere: true, lock: '/srv/pad/scratch.lock' }, '/home/me')).toEndWith(' /srv/pad/scratch.lock')
   expect(readOnlyStatus({ host: 'box', isHere: true, lock }, '/home/m')).toEndWith(` ${lock}`)
-  const { t } = await open('one', { width: 120, readOnly: here })
-  expect(t.captureCharFrame().split('\n')[9]).toStartWith(here)
+  // The default path fits whole in an 80-column window.
+  const { t } = await open('one', { width: 80, readOnly: named })
+  expect(t.captureCharFrame().split('\n')[9]?.trimEnd()).toBe(named)
 })
 
 test('read-only on a lock whose owner is confirmed running: the lock goes unnamed', () => {
