@@ -276,6 +276,25 @@ wait_for 'sh>' >/dev/null
 T send-keys -t s "cd - >/dev/null && clear" Enter
 echo "  ok: an unknown @name is refused with the known names, and sends never change the page"
 
+echo "ctrl+q right after ctrl+s waits for the note to be written, then quits without waiting on the hub"
+# git, slowed: each call takes 1.5 s, so the send is still waiting on the folder's project at ctrl+q.
+mkdir -p "$R/slowgit"
+printf '%s\n' '#!/bin/sh' 'sleep 1.5' "exec $(command -v git) \"\$@\"" > "$R/slowgit/git"
+chmod +x "$R/slowgit/git"
+printf 'quit while sending\n' > "$R/page/scratch.md"
+printf '{"cursor":18}\n' > "$R/page/.scratch.state.json"
+T send-keys -t s "cd $R/repo && PATH=$R/slowgit:\$PATH OSTRAKON_HUB_URL=http://127.0.0.1:$HUB_PORT OSTRAKON_HUB_TOKEN=t $ROOT/bin/ostrakon scratch" Enter
+wait_for 'ctrl+q quit' >/dev/null
+T send-keys -t s C-s C-q
+wait_for 'Sending, then quitting…' >/dev/null
+shot quit-waits-send
+[ "$(grep -l -x 'quit while sending' "$NOTES"/*.md 2>/dev/null)" = '' ] || fail "the note was written before git answered, so this proves nothing"
+echo "  quit after the note was written in $(wait_for 'sh>') ms"
+note=$(grep -l -x 'quit while sending' "$NOTES"/*.md 2>/dev/null) || fail "ctrl+q quit without the note"
+grep -qx 'projectKey: github.com/me/cc' "$note" || fail "the note isn't filed under cc: $(cat "$note")"
+T send-keys -t s "cd - >/dev/null && clear" Enter
+echo "  ok: the note is in the notes, filed under cc, and the page quit before the hub's 3 s bound"
+
 echo "a 5,000-line page: the status line stays, and alt+> / alt+< (sent as ESC > / ESC <) reach the bottom and top"
 for i in $(seq 0 4999); do echo "line $i with a few more words on it"; done > "$R/page/scratch.md"
 truncate -s -1 "$R/page/scratch.md" # no newline at the end, so END joins the last line
