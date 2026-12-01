@@ -89,8 +89,9 @@ const machine = (host: string, dir = new MemDir(), cache: { text?: string } = {}
   const sync: SyncIO = {
     local: async () => io.view,
     absorb: async incoming => {
-      await Promise.all(keepers.map(keeper => keeper.ready(sync)))
-      return store.absorb(io, incoming, local => keepers.some(keeper => keeper.holds(local)))
+      // Optional, so these tests run (and fail on what they check) against a core without them.
+      await Promise.all(keepers.map(keeper => keeper.ready?.(sync)))
+      return store.absorb(io, incoming, local => keepers.some(keeper => keeper.holds?.(local) ?? false))
     },
     load: async () => cache.text,
     save: async text => {
