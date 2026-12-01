@@ -1,6 +1,6 @@
 # Ostrakon design system
 
-Version: 6.5.0
+Version: 6.6.0
 
 What the terminal mod (the pane, the band and the prompt hint, in `plugin/`) and the phone (`server/public/`) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the phone.
 
@@ -192,6 +192,7 @@ Strings the surfaces or the docs depend on, each checked word for word in every 
 | `out · ostrakon update` | plugin/src/update.ts, docs/SPEC.md, README.md | the footer's dim notice when a newer release is out: `0.10.0 out · ostrakon update` |
 | `restart to use` | plugin/src/update.ts, docs/SPEC.md, README.md | the footer's dim notice once the code on disk is newer than the session's |
 | `queued` | plugin/hooks/register.tsx, server/public/app.js | changes not yet at the hub |
+| `edit kept as a new note` | plugin/src/ui/look.ts, docs/SPEC.md | the footer's status, beside the hub's refusal, after a newer copy replaced an edit the hub refused, which was saved as a new note |
 | `unfiled` | plugin/src/ui/pane.tsx, server/public/app.js, server/public/index.html | a note with no project |
 | `◆ from Claude` | plugin/src/ui/look.ts, docs/SPEC.md | the pane's legend while a `◆` row shows |
 | `From Claude` | server/public/app.js | what the phone's `◆` reads as |
@@ -310,6 +311,11 @@ Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing i
 ## 11. Changelog
 
 Newest first. Each entry is a heading `### <version> — <YYYY-MM-DD>`, then one or more `- Change:` lines and one or more `- Why:` lines. The newest entry ends with `Fingerprint: <hash>` of the design values in the code (`bun tools/check-design.ts --fingerprint` prints it). Versions: major when a meaning changes or something goes (a glyph means something else, a colour role moves); minor when something is added; patch for a value tweak or a doc fix. Entries are never removed.
+
+### 6.6.0 — 2026-12-02
+- Change: The footer gains a status in the warning colour, `edit kept as a new note` (`N edits kept as new notes`), after the hub's and the mirror's. Those two are now separate statuses, each cut with its own `· N queued`; one after the first that can't keep its count goes whole. The statuses take more than half the line when that keeps each to its 24 columns, and `(N hidden)` after the picks goes before a refusal's count does. New copy in §6.
+- Why: A refused edit that a newer copy replaced was lost without a word; now it is a note and the footer says so. One joined status could pair the hub's reason with the mirror's count, and `1 picked` beside a refusal cut the refusal's count away at 48 columns.
+Fingerprint: c70e4b4bebae
 
 ### 6.5.0 — 2026-11-13
 - Change: The pane gains a reader: ⏎ on a note shows the whole note in place of the list, under a header in the accent naming its project, its text down the dim quote bar the preview and the bundle use, with dim `↑ N more` and `↓ N more`. No new glyph or colour. New copy in §6.

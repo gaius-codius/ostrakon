@@ -19,7 +19,7 @@ import type { Note, NoteProblem } from '../types'
 import { parseNote, serializeNote } from './frontmatter'
 import { mergeAll, nextStamp, winner } from './merge'
 import { fingerprint, hashOf } from './sync/core'
-import { ulid } from './ulid'
+import { ulid, ulidOf } from './ulid'
 
 // What the store needs from the engine. The hooks module builds it from $ (a mod may only pass $
 // to functions in its own file); tests build it over an in-memory directory.
@@ -687,12 +687,17 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   // lock and written only when it wins, as it came: it's that revision, so it keeps its stamp and
   // origin. A note whose file can't be read is left alone (not a failure: it never will be
   // written). Resolves how many were written, and the ids that couldn't be (to try again).
-  const absorb = (io: StoreIO, incoming: readonly Note[]) =>
+  // `keep` names a local revision that exists nowhere else (one the hub refused): before a note
+  // from elsewhere replaces it, it is saved as a new open note, read under the same lock. The new
+  // note is the same on every machine and every try (keepAsNew), so it's kept once however many
+  // sessions, machines or retries take the note in. Those new notes are in `kept`.
+  const absorb = (io: StoreIO, incoming: readonly Note[], keep?: (local: Note) => boolean) =>
     serial(async () => {
       const failed: string[] = []
       // Notes whose file here won't parse: never written over, so not worth sending again.
       const refused: string[] = []
-      if (incoming.length === 0) return { written: 0, failed, refused }
+      const kept: Note[] = []
+      if (incoming.length === 0) return { written: 0, failed, refused, kept }
       await scanNow(io)
       // A new machine's first note from elsewhere: the folder may not be there yet.
       const dir = dirOf(io)
@@ -714,6 +719,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
           const copies = await copiesOf(io, note.id)
           const base = mergeAll(copies.map(([, copy]) => copy)).get(note.id)
           if (base && winner(base, note) === base) return
+          if (base && !base.deleted && keep?.(base)) kept.push(await keepAsNew(io, base))
           const files = copies.map(([file]) => file)
           const target = files.includes(canonical) ? canonical : files[0]
           if (target === undefined && hooks.writeFirst) await hooks.writeFirst(io, note, lock)
@@ -724,10 +730,21 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
           failed.push(note.id)
         })
       }
-      if (written > 0) await publish(io)
+      if (written > 0 || kept.length > 0) await publish(io)
       await persist(io)
-      return { written, failed, refused }
+      return { written, failed, refused, kept }
     })
+
+  // A copy of a note's text as a new open note of its own (absorb's `keep`). Everything in it comes
+  // from the revision it keeps (its id from the note's id and that revision), so a second keep of
+  // the same revision, here or on another machine, is the same note: written once here, and
+  // identical where the mirror or the hub brings the other machine's.
+  const keepAsNew = async (io: StoreIO, from: Note) => {
+    const id = ulidOf(Date.parse(from.updated) || 0, `${from.id} ${serializeNote(from)}`)
+    const note: Note = { ...from, id, status: 'open', created: from.updated, sentAt: null, deleted: false }
+    if (await io.exists(`${dirOf(io)}/${id}.md`)) return note
+    return write(io, note, `${id}.md`)
+  }
 
   const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, root: rootOf }
   // file → note, for each file read or written.

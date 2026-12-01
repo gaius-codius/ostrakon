@@ -95,7 +95,8 @@ export type FieldKey = 'q' | 'capture' | 'target' | 'edit' | 'move'
 // taking that prompt back into the box makes it held again. Only a queued fill is sent by a row.
 export type Fill = { text: string; ids: string[]; isQueued: boolean }
 
-export type SyncState = { isOn: boolean; isOnline: boolean; queued: number; problem: string }
+// `kept`: refused edits saved as new notes, still as saved (src/sync/core.ts); absent when none.
+export type SyncState = { isOn: boolean; isOnline: boolean; queued: number; problem: string; kept?: number }
 
 declare module 'claude-code' {
   interface PluginState {

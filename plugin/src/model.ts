@@ -1,6 +1,6 @@
 import type { Note, NoteProblem, NoteProject, PaneState } from '../types'
 import { repoOf } from './project'
-import { CHORD, GLYPH } from './ui/look'
+import { CHORD, GLYPH, WIDTH } from './ui/look'
 
 // The pane's pure model: what to show for a state and a set of notes. No engine calls here, so
 // all of it is unit-tested (tests/model.test.ts).
@@ -847,15 +847,37 @@ const cutStatus = (text: string, room: number) => {
   return `${cut(said.slice(0, -queued.length), left)}${queued}`
 }
 
+// The cells a status asks to keep beside the others: all of it, up to WIDTH.label. The dim update
+// notice asks for none: it gives way first.
+const askOf = ([text, colour]: [string, string]) => (colour === '' ? 0 : Math.min(cells(text), WIDTH.label))
+
 // Footer statuses ([text, colour]) within `room` cells, two between them: cut, never wrapped, and
-// the last ones go first.
+// the last ones go first. A status is cut far enough to leave the ones after it what they ask
+// (askOf), though never below its own ask, so a long refusal doesn't push a kept note's status out.
 export const fitStatuses = (statuses: [string, string][], room: number) => {
   let left = room
-  return statuses.flatMap(([text, colour]): [string, string][] => {
-    const fitted = cutStatus(text, left)
+  return statuses.flatMap((status, i): [string, string][] => {
+    const [text, colour] = status
+    const after = statuses.slice(i + 1).reduce((sum, next) => sum + (askOf(next) > 0 ? askOf(next) + 2 : 0), 0)
+    const cutTo = cutStatus(text, Math.min(left, Math.max(askOf(status), left - after)))
+    // After the first, a status that can't keep its own count, or a few cells of what it says, goes
+    // whole rather than read as another's (#200).
+    const hasCount = / · \d+ queued$/.test(text)
+    const isWhole = cutTo === text || (hasCount ? / · \d+ queued$/.test(cutTo) : cells(cutTo) > REASON_MIN)
+    const fitted = i > 0 && !isWhole ? '' : cutTo
     left -= cells(fitted) + 2
     return fitted === '' ? [] : [[fitted, colour]]
   })
+}
+
+// The cells the footer's statuses may take of a line `width` wide, `keys` cells kept for `i keys`.
+// At most half the line (WIDTH.label when half is less), so a long status (a mirror's path) leaves
+// the keys a place; more when that would leave a status short of its own WIDTH.label (`3 picked`
+// beside a refusal still shows the refusal's count, #200). The dim update notice gets no such room.
+export const statusRoom = (statuses: [string, string][], width: number, keys: number) => {
+  const half = Math.max(WIDTH.label, Math.floor(width / 2))
+  const asked = statuses.filter(status => askOf(status) > 0).reduce((sum, status) => sum + (sum === 0 ? 0 : 2) + askOf(status), 0)
+  return Math.min(Math.max(half, asked), width - 2 - keys)
 }
 
 // Footer rows at a width: pairs wrap with two spaces between them.

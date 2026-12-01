@@ -28,6 +28,9 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Fixed
 
+- A note the hub refused (over 64 KB) is no longer sent to it again at every session start or mod reload; it goes again once it changes, or with another hub.
+- An edit the hub refused is no longer lost when a newer copy of the note arrives (say the phone fixed a typo in the hub's older copy): the refused text is saved as a new note first, and the pane's footer says `edit kept as a new note`.
+- With the hub refusing a note and the mirror unavailable at once, the pane's footer gives each its own queued count; it could show the hub's reason with the mirror's count. With a note picked in a 48-column pane, a refusal keeps its count.
 - After `/clear` or `/resume`, the pane's footer still says the hub is offline, refused the token or refused a note. It went blank until something changed.
 - `ostrakon scratch`, `jot`, `pair`, `hub` and `doctor` no longer load a `bunfig.toml` from the folder they're started in.
 - `ostrakon jot` and `ostrakon scratch` refuse a note with a NUL character from every source, not only stdin.

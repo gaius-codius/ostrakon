@@ -15,6 +15,7 @@ import {
   fitFooter,
   fitOneLine,
   fitStatuses,
+  statusRoom,
   footerPairs,
   footerRows,
   freshPane,
@@ -532,6 +533,61 @@ describe('model', () => {
         9,
       ),
     ).toEqual([['2 picked', 'a']])
+  })
+
+  test("each sync status is cut with its own queued count, never another one's (#200)", () => {
+    const hub = 'hub refused: too long: a note holds at most 64 KB · 1 queued'
+    const mirror = 'mirror unavailable · 2 queued'
+    for (const room of [24, 30, 40, 60, 80, 100]) {
+      for (const [text] of fitStatuses(
+        [
+          [hub, 'w'],
+          [mirror, 'w'],
+        ],
+        room,
+      )) {
+        if (text.includes('too long') || text.startsWith('hub')) expect(text).not.toMatch(/· 2 queued$/)
+        if (text.startsWith('mirror')) expect(text).not.toMatch(/· 1 queued$/)
+      }
+    }
+  })
+
+  test("after the first, a status that can't keep its own count goes whole (#200)", () => {
+    const hub: [string, string] = ['hub refused: too long: a note holds at most 64 KB · 1 queued', 'w']
+    const mirror: [string, string] = ['mirror unavailable · 2 queued', 'w']
+    expect(fitStatuses([hub, mirror], 38).map(([text]) => text)).toEqual(['too long: a… · 1 queued'])
+    // With room for both, each keeps its own count.
+    const both = fitStatuses([hub, mirror], 60).map(([text]) => text)
+    expect(both).toHaveLength(2)
+    for (const text of both) expect(text).toMatch(/· \d+ queued$/)
+    expect(both[1]).toMatch(/· 2 queued$/)
+  })
+
+  test('statuses get room past half the line when a status would fall short of its own width (#200)', () => {
+    const refusal: [string, string] = ['hub refused: too long: a note holds at most 64 KB · 1 queued', 'w']
+    const picked: [string, string] = ['1 picked', 'a']
+    // 48 columns, `i keys` taking 8: half is 24, but `1 picked` and a refusal ask for 34.
+    expect(statusRoom([refusal], 48, 8)).toBe(24)
+    expect(statusRoom([picked, refusal], 48, 8)).toBe(34)
+    expect(fitStatuses([picked, refusal], 34).map(([text]) => text)).toEqual(['1 picked', 'too long: a… · 1 queued'])
+    // Never past what `i keys` leaves; the dim update notice asks for nothing.
+    expect(statusRoom([picked, refusal, refusal], 48, 8)).toBe(38)
+    expect(statusRoom([refusal, ['0.10.0 out · ostrakon update', '']], 48, 8)).toBe(24)
+    // A wide pane keeps its half.
+    expect(statusRoom([picked, refusal], 160, 8)).toBe(80)
+  })
+
+  test('a long refusal leaves the kept-note status its room (#190)', () => {
+    const refusal: [string, string] = ['hub refused: too long: a note holds at most 64 KB · 1 queued', 'w']
+    const kept: [string, string] = ['edit kept as a new note', 'w']
+    const room = statusRoom([refusal, kept], 72, 15)
+    const fitted = fitStatuses([refusal, kept], room).map(([text]) => text)
+    expect(fitted).toHaveLength(2)
+    expect(fitted[0]).toMatch(/· 1 queued$/)
+    expect(fitted[1]).toBe('edit kept as a new note')
+    expect(fitted.reduce((sum, text) => sum + cells(text) + 2, -2)).toBeLessThanOrEqual(room)
+    // With room to spare, both whole.
+    expect(fitStatuses([refusal, kept], 200).map(([text]) => text)).toEqual([refusal[0], kept[0]])
   })
 
   test('inline footers drop pairs from the right and keep i keys', () => {

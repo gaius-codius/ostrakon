@@ -88,6 +88,61 @@ test('in a 48-column pane the footer still says the hub refused a note as too lo
   for (const release of waiting) release()
 })
 
+// A hub that refuses every note whose text holds `long`, and takes the rest.
+const refusingLong = (on: Parameters<typeof startSession>[1], waiting: (() => void)[]) =>
+  on('http.fetch', async ($, e) => {
+    if (e.url.includes('/api/notes')) {
+      const notes = (JSON.parse(bodyText(e.init?.body)) as { notes: Note[] }).notes
+      const rejected = notes.filter(note => note.text.includes('long')).map(note => ({ id: note.id, reason: 'too long: a note holds at most 64 KB' }))
+      const taken = notes.filter(note => !note.text.includes('long'))
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: taken, rejected, cursor: 1 }) } }
+    }
+    if (e.url.includes('wait=25')) await new Promise<void>(resolve => waiting.push(resolve))
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], cursor: 1 }) } }
+  })
+
+const MIRRORED = { ...HUB, mirrorDir: '/media/gone/vault/ostrakon' }
+
+test('with the hub refusing a note and the mirror missing, each status keeps its own queued count (#200)', { options: MIRRORED }, async ($, on) => {
+  const dir = new MemDir()
+  put(dir, MINE, 'a long note', CC, 5)
+  put(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH92', 'a short note', CC, 6)
+  const waiting: (() => void)[] = []
+  refusingLong(on, waiting)
+  const { clock } = await startSession($, on, dir)
+  await clock.advance(10)
+  for (const columns of [161, 49]) {
+    const ui = await $.ui.mount({ plugin: 'ostrakon', surface: 'terminal', ...PANE, props: { ...PANE.props, bodyColumns: columns } })
+    const shown = await texts(ui)
+    const hub = shown.find(text => text.includes('too long'))
+    expect(hub).toMatch(/· 1 queued$/)
+    // The mirror's status has its own count, or none when cut; never the hub's.
+    for (const text of shown.filter(text => text.startsWith('mirror'))) expect(text).not.toMatch(/· 1 queued$/)
+    // Wide, the mirror's path is cut but its own count kept: `mirror… · 2 queued`.
+    if (columns === 161) expect(shown.find(text => text.startsWith('mirror'))).toMatch(/^mirror.*… · 2 queued$/)
+    await ui.unmount()
+  }
+  for (const release of waiting) release()
+})
+
+test('in a 48-column pane with a note picked, the footer still shows the refusal and its queued count (#200)', { options: HUB }, async ($, on) => {
+  const dir = new MemDir()
+  put(dir, MINE, 'a long note', CC, 5)
+  const waiting: (() => void)[] = []
+  refusingLong(on, waiting)
+  const { clock } = await startSession($, on, dir)
+  await clock.advance(10)
+  const ui = await $.ui.mount({ plugin: 'ostrakon', surface: 'terminal', ...PANE, props: { ...PANE.props, bodyColumns: 49 } })
+  // From the search field to the rows, then pick the first.
+  await ui.input({ key: 'q', text: '', kind: 'submit' })
+  await ui.press({ key: 'key-v' })
+  const shown = await texts(ui)
+  expect(shown).toContain('1 picked')
+  expect(shown).toContain('too long: a… · 1 queued')
+  await ui.unmount()
+  for (const release of waiting) release()
+})
+
 test("a note the hub refuses shows the hub's reason in the footer, stays queued and isn't sent again", { options: HUB }, async ($, on) => {
   const dir = new MemDir()
   put(dir, MINE, 'a local note', CC, 5)
