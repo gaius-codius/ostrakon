@@ -566,6 +566,19 @@ describe('model', () => {
     expect(statusRoom([picked, refusal], 160, 8)).toBe(80)
   })
 
+  test('a long refusal leaves the kept-note status its room (#190)', () => {
+    const refusal: [string, string] = ['hub refused: too long: a note holds at most 64 KB · 1 queued', 'w']
+    const kept: [string, string] = ['refused edit kept as a new note', 'w']
+    const room = statusRoom([refusal, kept], 72, 15)
+    const fitted = fitStatuses([refusal, kept], room).map(([text]) => text)
+    expect(fitted).toHaveLength(2)
+    expect(fitted[0]).toMatch(/· 1 queued$/)
+    expect(fitted[1]?.startsWith('refused edit')).toBe(true)
+    expect(fitted.reduce((sum, text) => sum + cells(text) + 2, -2)).toBeLessThanOrEqual(room)
+    // With room to spare, both whole.
+    expect(fitStatuses([refusal, kept], 200).map(([text]) => text)).toEqual([refusal[0], kept[0]])
+  })
+
   test('inline footers drop pairs from the right and keep i keys', () => {
     const pairs: [string, string][] = [
       ['v', 'pick'],

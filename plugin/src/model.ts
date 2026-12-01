@@ -847,12 +847,19 @@ const cutStatus = (text: string, room: number) => {
   return `${cut(said.slice(0, -queued.length), left)}${queued}`
 }
 
+// The cells a status asks to keep beside the others: all of it, up to WIDTH.label. The dim update
+// notice asks for none: it gives way first.
+const askOf = ([text, colour]: [string, string]) => (colour === '' ? 0 : Math.min(cells(text), WIDTH.label))
+
 // Footer statuses ([text, colour]) within `room` cells, two between them: cut, never wrapped, and
-// the last ones go first.
+// the last ones go first. A status is cut far enough to leave the ones after it what they ask
+// (askOf), though never below its own ask, so a long refusal doesn't push a kept note's status out.
 export const fitStatuses = (statuses: [string, string][], room: number) => {
   let left = room
-  return statuses.flatMap(([text, colour]): [string, string][] => {
-    const fitted = cutStatus(text, left)
+  return statuses.flatMap((status, i): [string, string][] => {
+    const [text, colour] = status
+    const after = statuses.slice(i + 1).reduce((sum, next) => sum + (askOf(next) > 0 ? askOf(next) + 2 : 0), 0)
+    const fitted = cutStatus(text, Math.min(left, Math.max(askOf(status), left - after)))
     left -= cells(fitted) + 2
     return fitted === '' ? [] : [[fitted, colour]]
   })
@@ -864,7 +871,7 @@ export const fitStatuses = (statuses: [string, string][], room: number) => {
 // beside a refusal still shows the refusal's count, #200). The dim update notice gets no such room.
 export const statusRoom = (statuses: [string, string][], width: number, keys: number) => {
   const half = Math.max(WIDTH.label, Math.floor(width / 2))
-  const asked = statuses.filter(([, colour]) => colour !== '').reduce((sum, [text]) => sum + (sum === 0 ? 0 : 2) + Math.min(cells(text), WIDTH.label), 0)
+  const asked = statuses.filter(status => askOf(status) > 0).reduce((sum, status) => sum + (sum === 0 ? 0 : 2) + askOf(status), 0)
   return Math.min(Math.max(half, asked), width - 2 - keys)
 }
 
