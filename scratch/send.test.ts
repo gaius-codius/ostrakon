@@ -149,6 +149,26 @@ describe('send', () => {
     expect(result).toMatchObject({ kind: 'saved', hub: expect.stringContaining('the hub is unreachable') })
     expect(saved().map(note => note.text)).toEqual(['call the plumber'])
   }, 6000)
+
+  test('says the note is written once its file is in place, before the hub answers', async () => {
+    // The hub answers only when told, so the note is written well before the send finishes.
+    let answerHub = () => {}
+    const held: JotDeps['fetch'] = () => new Promise(resolve => (answerHub = () => resolve(Response.json({}, { status: 500 }))))
+    const { deps, saved } = setup({ OSTRAKON_HUB_URL: 'http://hub.invalid', OSTRAKON_HUB_TOKEN: 't' }, held)
+    let onDisk: string[] | undefined
+    const sending = send('call the plumber', { ...deps, written: () => (onDisk = saved().map(note => note.text)) }, undefined)
+    while (onDisk === undefined) await Bun.sleep(5)
+    expect(onDisk).toEqual(['call the plumber'])
+    answerHub()
+    expect(await sending).toMatchObject({ kind: 'saved' })
+  })
+
+  test('a refused send never says a note is written', async () => {
+    const { deps } = setup()
+    let written = 0
+    await send('@nope call the plumber', { ...deps, written: () => written++ }, undefined)
+    expect(written).toBe(0)
+  })
 })
 
 describe("the starting folder's project", () => {
