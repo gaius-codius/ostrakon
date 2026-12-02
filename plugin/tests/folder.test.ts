@@ -45,6 +45,10 @@ const machine = (host: string, dir: MemDir): Machine => {
   const cache: { text?: string } = {}
   const syncIO: SyncIO = {
     local: async () => io.view,
+    current: async () => {
+      await store.scan(io)
+      return io.view
+    },
     absorb: incoming => store.absorb(io, incoming),
     load: async () => cache.text,
     save: async text => {
@@ -587,6 +591,7 @@ describe('folder adapter', () => {
     const statuses: SyncStatus[] = []
     const syncIO: SyncIO = {
       local: async () => io.view,
+      current: async () => io.view,
       absorb: async () => ({ failed: [] }),
       load: async () => undefined,
       save: async () => {},

@@ -28,6 +28,9 @@ export type SyncStatus = { isOnline: boolean; queued: number; problem: string; k
 export type SyncIO = {
   // The session's merged view of the local folder.
   local: () => Promise<Record<string, Note>>
+  // The same view, after reading what changed in the folder since the last poll: what another
+  // session just wrote is in it, so a cache save judges that session's entries by it (#206).
+  current: () => Promise<Record<string, Note>>
   // Writes the notes that win against the local copies; resolves the ids it couldn't write, and
   // the new notes it saved refused local text in (`keep` in src/store.ts) before replacing it.
   absorb: (notes: Note[]) => Promise<{ failed: string[]; kept?: Note[] }>
@@ -161,9 +164,13 @@ export const createSync = (adapter: SyncAdapter) => {
   const adopt = (disk: Saved, local?: Record<string, Note>) => {
     const mine = refused
     refused = new Map([...Object.entries(disk.refused ?? {}), ...refused])
+    // Where both are about it, the one said by the hub's current run wins, so a session that saw
+    // the same revision refused by an earlier run doesn't make this one send it again.
     for (const [id, theirs] of Object.entries(disk.refused ?? {})) {
       const note = local?.[id]
-      if (note !== undefined && mine.has(id) && theirs.fingerprint === fingerprint(note)) refused.set(id, theirs)
+      const own = mine.get(id)
+      if (note === undefined || own === undefined || theirs.fingerprint !== fingerprint(note)) continue
+      if (own.fingerprint !== theirs.fingerprint || (own.hub !== hub && theirs.hub === hub)) refused.set(id, theirs)
     }
     kept = new Map([...Object.entries(disk.kept ?? {}), ...kept])
   }
@@ -198,7 +205,9 @@ export const createSync = (adapter: SyncAdapter) => {
         const disk = parse(await io.load())
         const merged = !isSnapshot && disk.hub !== undefined && disk.hub === hub ? { ...disk.known, ...Object.fromEntries(known) } : Object.fromEntries(known)
         // Refusals and kept notes aren't about the hub's run: a snapshot keeps the other sessions' too.
-        const local = await io.local().catch(() => undefined)
+        // Judged by the folder as it is now: a view from before the last poll may lack the note
+        // another session refused or kept, and would drop its entry.
+        const local = await io.current().catch(() => undefined)
         adopt(disk, local)
         prune(local)
         await io.save(JSON.stringify({ hub, known: merged, refused: Object.fromEntries(refused), kept: Object.fromEntries(kept) }))
