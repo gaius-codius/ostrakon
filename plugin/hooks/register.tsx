@@ -52,7 +52,7 @@ import { basename, folderKey, folderNotes, normalizeRemote } from '../src/projec
 import { freshReport, withProblem } from '../src/report'
 import { StorageError, cacheDirOf, createStore } from '../src/store'
 import type { NewNote, StoreIO } from '../src/store'
-import { createSync } from '../src/sync/core'
+import { createSync, hashOf } from '../src/sync/core'
 import type { Sync, SyncIO } from '../src/sync/core'
 import { ARCHIVE_FOLDER, folderAdapter } from '../src/sync/folder'
 import type { MirrorIO } from '../src/sync/folder'
@@ -310,6 +310,10 @@ const setSyncState = ($: EngineInterface, syncing: Syncing, fn: (state: SyncStat
 
 const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
   local: () => read($, notes),
+  current: async () => {
+    await store.scan(await storeIO($))
+    return read($, notes)
+  },
   // A local revision any sync holds refused is kept as a new note before a newer copy replaces it,
   // whichever sync brought that copy, and whichever session saw the refusal (#190).
   absorb: async incoming => {
@@ -331,6 +335,14 @@ const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
       throw new Error(`couldn't save ${path}: ${moved.stderr.trim()}`)
     }
   },
+  // Under a lock named after the cache file, in the machine's lock folder (#206).
+  exclusive: async work =>
+    store.exclusive(
+      await storeIO($),
+      `cache-${hashOf(await syncCachePath($, syncing))}`,
+      work,
+      'another session kept the sync cache busy; saving it next round',
+    ),
   status: async status => {
     // A refusal (a wrong token, a note the hub won't take) goes in the load report too; being
     // offline is ordinary (a laptop away from home), so it stays in the footer only.

@@ -77,17 +77,25 @@ class FakeHub {
   }
 }
 
+// The machine's sync cache file, shared by its sessions; `turn` stands for its lock (register.tsx
+// takes the store's): resolves when the session saving it now is done.
+type Cache = { text?: string; turn?: Promise<void> }
+
 // `keepers`: the syncs whose refused revisions a newer copy mustn't replace unkept (register.tsx
 // asks every sync of the session).
-type Machine = { dir: MemDir; io: MemIO; store: Store; statuses: SyncStatus[]; cache: { text?: string }; sync: SyncIO; keepers: Sync[] }
+type Machine = { dir: MemDir; io: MemIO; store: Store; statuses: SyncStatus[]; cache: Cache; sync: SyncIO; keepers: Sync[] }
 
-const machine = (host: string, dir = new MemDir(), cache: { text?: string } = {}): Machine => {
+const machine = (host: string, dir = new MemDir(), cache: Cache = {}): Machine => {
   const io = memIO(dir, { host })
   const store = createStore()
   const statuses: SyncStatus[] = []
   const keepers: Sync[] = []
   const sync: SyncIO = {
     local: async () => io.view,
+    current: async () => {
+      await store.scan(io)
+      return io.view
+    },
     absorb: async incoming => {
       // Optional, so these tests run (and fail on what they check) against a core without them.
       await Promise.all(keepers.map(keeper => keeper.ready?.(sync)))
@@ -96,6 +104,17 @@ const machine = (host: string, dir = new MemDir(), cache: { text?: string } = {}
     load: async () => cache.text,
     save: async text => {
       cache.text = text
+    },
+    exclusive: async work => {
+      const before = cache.turn
+      let done = () => {}
+      cache.turn = new Promise<void>(resolve => (done = resolve))
+      await before
+      try {
+        return await work()
+      } finally {
+        done()
+      }
     },
     status: async status => {
       statuses.push(status)
@@ -109,7 +128,7 @@ const machine = (host: string, dir = new MemDir(), cache: { text?: string } = {}
 
 // Lets a loop's unawaited round run to its end.
 const settle = async () => {
-  for (let i = 0; i < 50; i++) await Promise.resolve()
+  for (let i = 0; i < 200; i++) await Promise.resolve()
 }
 
 const last = (m: Machine) => m.statuses[m.statuses.length - 1]
@@ -704,7 +723,7 @@ describe('sync', () => {
 })
 
 // A machine with its own hub sync, pulled once.
-const synced = async (hub: FakeHub, host = 'office', dir = new MemDir(), cache: { text?: string } = {}) => {
+const synced = async (hub: FakeHub, host = 'office', dir = new MemDir(), cache: Cache = {}) => {
   const m = machine(host, dir, cache)
   await m.store.loadAll(m.io)
   const sync = createSync(hub.adapter())
@@ -804,20 +823,20 @@ describe('refusals across sessions (#189)', () => {
   })
 })
 
-describe('a refused edit replaced by a newer copy (#190)', () => {
-  // The office grows a note past the hub's cap; the phone then edits the hub's older copy.
-  const refusedThenEdited = async (dir = new MemDir(), cache: { text?: string } = {}, hub = new FakeHub()) => {
-    const { m, sync } = await synced(hub, 'office', dir, cache)
-    const made = await m.store.create(m.io, { text: 'short', by: 'you', project: CC })
-    await sync.push(m.sync)
-    hub.maxText = 10
-    m.dir.tick()
-    await m.store.change(m.io, made.id, note => ({ ...note, text: 'grown far too long here' }))
-    await sync.push(m.sync)
-    const phone = phoneEdit(hub, made.id, 'short, fixed', m.dir.clock + 60_000)
-    return { hub, m, sync, made, phone }
-  }
+// The office grows a note past the hub's cap; the phone then edits the hub's older copy.
+const refusedThenEdited = async (dir = new MemDir(), cache: Cache = {}, hub = new FakeHub()) => {
+  const { m, sync } = await synced(hub, 'office', dir, cache)
+  const made = await m.store.create(m.io, { text: 'short', by: 'you', project: CC })
+  await sync.push(m.sync)
+  hub.maxText = 10
+  m.dir.tick()
+  await m.store.change(m.io, made.id, note => ({ ...note, text: 'grown far too long here' }))
+  await sync.push(m.sync)
+  const phone = phoneEdit(hub, made.id, 'short, fixed', m.dir.clock + 60_000)
+  return { hub, m, sync, made, phone }
+}
 
+describe('a refused edit replaced by a newer copy (#190)', () => {
   test('the refused text is kept as a new open note, and the footer count says so', async () => {
     const { m, sync, made, phone } = await refusedThenEdited()
     await sync.pull(m.sync)
@@ -1017,5 +1036,124 @@ describe('hub adapter', () => {
       { id: 'A', reason: `too long [31mred ${'x'.repeat(63)}` },
       { id: 'B', reason: 'no reason given' },
     ])
+  })
+})
+
+describe('two sessions saving the sync cache at once (#206)', () => {
+  // Holds a session's next cache write, after it has read the cache, until the test lets it go.
+  const holdSave = (m: Machine) => {
+    let release = () => {}
+    let reached = () => {}
+    const isWaiting = new Promise<void>(resolve => (reached = resolve))
+    const gate = new Promise<void>(resolve => (release = resolve))
+    const save = m.sync.save
+    m.sync.save = async text => {
+      m.sync.save = save
+      reached()
+      await gate
+      await save(text)
+    }
+    return { isWaiting, release }
+  }
+
+  // Lets the other session run as far as it can: to its end, or until it waits for the cache (the
+  // fakes answer at once, so a session not waiting is done well within these rounds).
+  const asFarAsItGoes = async (work: Promise<void>) => {
+    let isDone = false
+    void work.then(() => (isDone = true))
+    for (let i = 0; i < 2000 && !isDone; i++) await Promise.resolve()
+  }
+
+  const savedOf = (cache: Cache) => JSON.parse(cache.text ?? '{}') as { refused?: Record<string, unknown>; kept?: Record<string, string> }
+
+  test('a refusal one session records while another is saving is kept', async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const dir = new MemDir()
+    const cache: Cache = {}
+    const a = await synced(hub, 'office', dir, cache)
+    const b = await synced(hub, 'office', dir, cache)
+    const long = await a.m.store.create(a.m.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await b.m.store.scan(b.m.io)
+    // b reads the cache, then stalls before writing it back; a's refusal lands meanwhile.
+    const held = holdSave(b.m)
+    const bPulling = b.sync.pull(b.m.sync)
+    await held.isWaiting
+    const aPushing = a.sync.push(a.m.sync)
+    await asFarAsItGoes(aPushing)
+    held.release()
+    await Promise.all([aPushing, bPulling])
+    expect(Object.keys(savedOf(cache).refused ?? {})).toEqual([long.id])
+  })
+
+  test('a kept note one session records while another is saving is kept', async () => {
+    const hub = new FakeHub()
+    const dir = new MemDir()
+    const cache: Cache = {}
+    const b = await synced(hub, 'office', dir, cache)
+    const { m, sync, made } = await refusedThenEdited(dir, cache, hub)
+    await b.m.store.create(b.m.io, { text: 'mine', by: 'you', project: CC })
+    // b reads the cache after its push, then stalls before writing it back; a keeps the refused
+    // text as a new note meanwhile.
+    const held = holdSave(b.m)
+    const bPushing = b.sync.push(b.m.sync)
+    await held.isWaiting
+    // a's pull pushes the kept note after, and saves again: all of it before b writes.
+    const aPulling = sync.pull(m.sync)
+    await asFarAsItGoes(aPulling)
+    held.release()
+    await Promise.all([aPulling, bPushing])
+    const kept = Object.values(m.io.view).find(note => note.id !== made.id && note.text === 'grown far too long here') as Note
+    expect(Object.keys(savedOf(cache).kept ?? {})).toEqual([kept.id])
+  })
+
+  test("a session that hasn't yet read the note another one refused keeps that refusal when it saves", async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const dir = new MemDir()
+    const cache: Cache = {}
+    const a = await synced(hub, 'office', dir, cache)
+    const b = await synced(hub, 'office', dir, cache)
+    const long = await a.m.store.create(a.m.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await a.sync.push(a.m.sync)
+    // b's round saves before its next poll has read the new note.
+    await b.sync.pull(b.m.sync)
+    expect(Object.keys(savedOf(cache).refused ?? {})).toEqual([long.id])
+    const fresh = await synced(hub, 'office', dir, cache)
+    expect(hub.sent).toEqual([long.id])
+    expect(last(fresh.m)?.queued).toBe(1)
+  })
+
+  test("a session that hasn't yet read the note another one kept keeps its entry when it saves", async () => {
+    const hub = new FakeHub()
+    const dir = new MemDir()
+    const cache: Cache = {}
+    const b = await synced(hub, 'office', dir, cache)
+    const { m, sync, made } = await refusedThenEdited(dir, cache, hub)
+    await sync.pull(m.sync)
+    const kept = Object.values(m.io.view).find(note => note.id !== made.id && note.text === 'grown far too long here') as Note
+    await b.m.store.create(b.m.io, { text: 'mine', by: 'you', project: CC })
+    await b.sync.push(b.m.sync)
+    expect(Object.keys(savedOf(cache).kept ?? {})).toEqual([kept.id])
+  })
+
+  test("a refusal by the hub's current run isn't replaced by another session's from an earlier run", async () => {
+    const hub = new FakeHub()
+    hub.maxText = 10
+    const dir = new MemDir()
+    const cache: Cache = {}
+    const a = await synced(hub, 'office', dir, cache)
+    const b = await synced(hub, 'office', dir, cache)
+    const long = await a.m.store.create(a.m.io, { text: 'far too long for this hub', by: 'you', project: CC })
+    await a.sync.push(a.m.sync)
+    await b.m.store.scan(b.m.io)
+    await b.sync.pull(b.m.sync)
+    // A restart: b asks the new run once, which refuses too; a, idle, still holds the old run's.
+    hub.restart(false)
+    await b.sync.pull(b.m.sync)
+    expect(hub.sent).toEqual([long.id, long.id])
+    const fresh = await synced(hub, 'office', dir, cache)
+    expect(hub.sent).toEqual([long.id, long.id])
+    expect(last(fresh.m)?.queued).toBe(1)
   })
 })

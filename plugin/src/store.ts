@@ -459,7 +459,8 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     }
   }
 
-  const acquire = async (io: StoreIO, id: string): Promise<Lock> => {
+  // `busy`: what a caller is told when the lock stays taken; by default, that the note is.
+  const acquire = async (io: StoreIO, id: string, busy = `${id} is being changed by another session; try again`): Promise<Lock> => {
     if (!SAFE_ID.test(id)) throw new StorageError(`"${id}" isn't a note id`)
     const root = lockRoot(io)
     if (!(await io.mkdirs(root))) throw new StorageError(`couldn't create ${root}`)
@@ -475,11 +476,11 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
       await recover(io, path, { token, owner })
       await io.sleep(LOCK_WAIT_MS)
     }
-    throw new StorageError(`${id} is being changed by another session; try again`)
+    throw new StorageError(busy)
   }
 
-  const withLock = async <T>(io: StoreIO, id: string, work: (lock: Lock) => Promise<T>): Promise<T> => {
-    const lock = await acquire(io, id)
+  const withLock = async <T>(io: StoreIO, id: string, work: (lock: Lock) => Promise<T>, busy?: string): Promise<T> => {
+    const lock = await acquire(io, id, busy)
     try {
       return await work(lock)
     } finally {
@@ -746,7 +747,11 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     return write(io, note, `${id}.md`)
   }
 
-  const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, root: rootOf }
+  // Runs `work` holding the lock `name`, one of the machine's records rather than a note (a sync
+  // cache, #206): the same locks as the notes', so a session that died holding one frees it.
+  const exclusive = <T>(io: StoreIO, name: string, work: () => Promise<T>, busy: string) => withLock(io, name, () => work(), busy)
+
+  const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, exclusive, root: rootOf }
   // file → note, for each file read or written.
   const files: ReadonlyMap<string, Note> = parsed
   // Whether a file name is in use as far as this store has seen (a note, or a file that won't parse).
