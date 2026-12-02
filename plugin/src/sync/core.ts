@@ -35,6 +35,9 @@ export type SyncIO = {
   // count is right before the first pull. Several sessions share it.
   load: () => Promise<string | undefined>
   save: (text: string) => Promise<void>
+  // Runs `work` while no other session on this machine saves the same cache: each save reads what
+  // the others wrote and writes it back with its own, so two at once would lose one's (#206).
+  exclusive: <T>(work: () => Promise<T>) => Promise<T>
   status: (status: SyncStatus) => Promise<void>
   warn: (text: string) => void
 }
@@ -187,16 +190,19 @@ export const createSync = (adapter: SyncAdapter) => {
   }
 
   // Other sessions save the same file: what they learned about this run of the hub is kept too,
-  // except right after a full pull, whose snapshot replaces it.
+  // except right after a full pull, whose snapshot replaces it. One session at a time reads and
+  // writes it back; one that can't get its turn saves next time, all it knows still in memory.
   const save = async (io: SyncIO, isSnapshot = false) => {
     try {
-      const disk = parse(await io.load())
-      const merged = !isSnapshot && disk.hub !== undefined && disk.hub === hub ? { ...disk.known, ...Object.fromEntries(known) } : Object.fromEntries(known)
-      // Refusals and kept notes aren't about the hub's run: a snapshot keeps the other sessions' too.
-      const local = await io.local().catch(() => undefined)
-      adopt(disk, local)
-      prune(local)
-      await io.save(JSON.stringify({ hub, known: merged, refused: Object.fromEntries(refused), kept: Object.fromEntries(kept) }))
+      await io.exclusive(async () => {
+        const disk = parse(await io.load())
+        const merged = !isSnapshot && disk.hub !== undefined && disk.hub === hub ? { ...disk.known, ...Object.fromEntries(known) } : Object.fromEntries(known)
+        // Refusals and kept notes aren't about the hub's run: a snapshot keeps the other sessions' too.
+        const local = await io.local().catch(() => undefined)
+        adopt(disk, local)
+        prune(local)
+        await io.save(JSON.stringify({ hub, known: merged, refused: Object.fromEntries(refused), kept: Object.fromEntries(kept) }))
+      })
     } catch (error) {
       io.warn(`sync cache: ${String(error)}`)
     }

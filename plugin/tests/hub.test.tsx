@@ -280,3 +280,30 @@ test("after /clear the footer still gives the hub's reason for a note it refused
   await ui.unmount()
   for (const release of waiting) release()
 })
+
+test('the sync cache is written under a lock in the machine-wide lock folder, given back after (#206)', { options: HUB }, async ($, on) => {
+  const dir = new MemDir()
+  put(dir, MINE, 'a local note', CC, 5)
+  const waiting: (() => void)[] = []
+  on('http.fetch', async ($, e) => {
+    if (e.url.includes('/api/notes')) {
+      const notes = (JSON.parse(bodyText(e.init?.body)) as { notes: Note[] }).notes
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes, cursor: 2 }) } }
+    }
+    if (e.url.includes('wait=25')) await new Promise<void>(resolve => waiting.push(resolve))
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ notes: [], cursor: 1 }) } }
+  })
+  const LOCKS = '/home/me/.cache/ostrakon/locks/'
+  const held: string[][] = []
+  dir.holdWrite = path => {
+    if (/\/sync-hub-[^/]+\.json\.[^/]+\.tmp$/.test(path)) held.push([...dir.dirs.keys()].filter(lock => lock.startsWith(`${LOCKS}cache-`)))
+    return undefined
+  }
+  const { clock } = await startSession($, on, dir)
+  await clock.advance(10)
+  expect(held.length).toBeGreaterThan(0)
+  for (const locks of held) expect(locks).toHaveLength(1)
+  expect(new Set(held.flat()).size).toBe(1)
+  expect([...dir.dirs.keys()].filter(lock => lock.startsWith(`${LOCKS}cache-`))).toEqual([])
+  for (const release of waiting) release()
+})

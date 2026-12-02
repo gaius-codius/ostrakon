@@ -746,7 +746,11 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     return write(io, note, `${id}.md`)
   }
 
-  const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, root: rootOf }
+  // Runs `work` holding the lock `name`, one of the machine's records rather than a note (a sync
+  // cache, #206): the same locks as the notes', so a session that died holding one frees it.
+  const exclusive = <T>(io: StoreIO, name: string, work: () => Promise<T>) => withLock(io, name, () => work())
+
+  const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, exclusive, root: rootOf }
   // file → note, for each file read or written.
   const files: ReadonlyMap<string, Note> = parsed
   // Whether a file name is in use as far as this store has seen (a note, or a file that won't parse).
