@@ -39,12 +39,20 @@ EOF
   QT new-session -d -s $name -x 160 -y 40 -c "${QA_CWD:-$Q/cwd}" \
     "CLAUDE_CODE_PLUGIN_DIRS= OSTRAKON_DIR=$Q/$name OSTRAKON_CACHE=$Q/cache COLORTERM=truecolor claude --plugin-dir $P --debug-file $Q/debug-$name.log --settings $Q/settings-$name.json"
   # A folder Claude Code hasn't been trusted in asks first: say yes (qstopall lists those).
+  # Press the number of the "Yes" option: the highlighted default has been "No, exit" in some
+  # versions, so Enter alone quits.
+  local ready=
   for _ in $(seq 1 40); do
-    local screen; screen=$(QT capture-pane -p -t $name)
-    grep -q "shift+tab" <<<"$screen" && break
-    grep -qi "trust" <<<"$screen" && QT send-keys -t $name Enter
+    local screen yes; screen=$(QT capture-pane -p -t $name 2>/dev/null) || break
+    if grep -q "shift+tab" <<<"$screen"; then ready=1; break; fi
+    if grep -qi "trust" <<<"$screen"; then
+      yes=$(grep -oE '([0-9])\. Yes' <<<"$screen" | head -1 | cut -c1)
+      [ -n "$yes" ] && QT send-keys -t $name "$yes"
+    fi
     sleep 1
-  done; sleep 3
+  done
+  [ -n "$ready" ] || { echo "qstart: $name didn't reach the prompt; see QT capture-pane -p -t $name" >&2; return 1; }
+  sleep 3
 }
 qkeys() { local n=$1; shift; for k in "$@"; do QT send-keys -t $n "$k"; sleep 0.35; done; sleep 1; }
 qlit() { QT send-keys -t $1 -l "$2"; sleep 0.5; }
