@@ -763,9 +763,39 @@ describe('lock owners across time zones and versions (#210)', () => {
     expect(dir.get(`${LOCKS}/${id}/owner.v2`)).toBeUndefined()
   })
 
-  test('another version’s owner.v2 is never taken over, even with its owner gone', async () => {
+  test('another version’s lock is kept while its owner runs, whatever its start says', async () => {
     const { dir, io, store, id } = await setUp()
-    plant(dir, id, 'tok 7 x\n', 'ostrakon-lock 3\nwhatever comes next\n')
+    dir.running.set(7, { started: 'Tue', utc: 'Tue' })
+    plant(dir, id, 'tok 7 Mon\n', 'ostrakon-lock 3\nwhatever comes next\n')
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('another version’s lock is freed once its owner has exited', async () => {
+    const { dir, io, store, id } = await setUp()
+    plant(dir, id, 'tok 7 Mon\n', 'ostrakon-lock 3\nwhatever comes next\n')
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
+  test('an owner.v2 that is there but can’t be read is judged as another version’s', async () => {
+    const { dir, io, store, id } = await setUp()
+    dir.running.set(7, { started: 'Tue', utc: 'Tue' })
+    plant(dir, id, 'tok 7 Mon\n', 'ostrakon-lock 2\ntok 7 Mon\n')
+    const read = io.read
+    io.read = async path => (path.endsWith('/owner.v2') ? Promise.reject(new Error('EACCES')) : read(path))
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('an owner.v2 whose start is cut short is never read as a mismatch', async () => {
+    const { dir, io, store, id } = await setUp()
+    dir.running.set(7, { started: 'Mon-Dec-21-21:00:00-2026', utc: 'Mon-Dec-21-10:00:00-2026' })
+    plant(dir, id, 'tok 7 Mon-Dec-21-21:00:00-2026\n', 'ostrakon-lock 2\ntok 7 Mon-Dec-21-10')
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('owner files that name different owners are never cleared on that', async () => {
+    const { dir, io, store, id } = await setUp()
+    dir.running.set(8, { started: 'L8', utc: 'U8' })
+    plant(dir, id, 'new 8 L8\n', 'ostrakon-lock 2\nold 7 U7\n')
     expect(await changed(store, io, id)).toContain('being changed')
   })
 

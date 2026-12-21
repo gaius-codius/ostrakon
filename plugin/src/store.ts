@@ -412,16 +412,20 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     return { token, pid: Number(processText), started: started.join(' ') }
   }
 
-  // `owner.v2`: this version's owner, or `other` when it's another version's, or undefined when
-  // there's none or it was cut short (a crash mid-write): `owner` decides then.
+  // `owner.v2`: this version's owner; `other` when it's another version's, or there but unreadable;
+  // or undefined when there's none or it isn't whole (a crash, or a write still landing; a whole one
+  // ends with its newline): `owner` decides then.
   const ownerV2Of = async (io: StoreIO, path: string) => {
-    const text = await io.read(`${path}/owner.v2`).catch(() => undefined)
-    if (text === undefined) return undefined
-    const [format = '', line = ''] = text.split('\n')
+    const file = `${path}/owner.v2`
+    const text = await io.read(file).catch(() => undefined)
+    if (text === undefined) return (await io.exists(file).catch(() => true)) ? ('other' as const) : undefined
+    if (!text.endsWith('\n')) return undefined
+    const [format = '', line = '', ...more] = text.split('\n')
     if (format !== LOCK_FORMAT) return /^ostrakon-lock \d+$/.test(format) ? ('other' as const) : undefined
-    const [token = '', processText = '', utc = '', ...rest] = line.trim().split(' ')
+    const [token = '', processText = '', utc = '', ...rest] = line.split(' ')
     const pid = Number(processText)
-    return token !== '' && pid > 0 && utc !== '' && rest.length === 0 ? { token, pid, utc } : undefined
+    const isWhole = more.length === 1 && more[0] === '' && rest.length === 0
+    return isWhole && token !== '' && pid > 0 && utc !== '' ? { token, pid, utc } : undefined
   }
 
   const owns = async (io: StoreIO, lock: Lock) => (await ownerOf(io, lock.path))?.token === lock.token
@@ -430,8 +434,18 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   // ownerless one), or undefined when it may still be in use or that can't be told.
   const abandonedAs = async (io: StoreIO, path: string) => {
     const v2 = await ownerV2Of(io, path)
-    if (v2 === 'other') return undefined
+    if (v2 === 'other') {
+      // Another version's lock, or one this can't read: no start time to judge by, so it's freed
+      // only once the process `owner` names is confirmed gone, and never on a mismatch.
+      const owner = await ownerOf(io, path)
+      if (!owner || !(owner.pid > 0)) return undefined
+      const state = await io.processState(owner.pid).catch(() => undefined)
+      return state?.isRunning === false ? owner.token : undefined
+    }
     if (v2 !== undefined) {
+      // Two files that name different owners aren't one owner's lock: never cleared on that.
+      const owner = await ownerOf(io, path)
+      if (owner && (owner.token !== v2.token || owner.pid !== v2.pid)) return undefined
       const state = await io.processState(v2.pid).catch(() => undefined)
       if (state === undefined) return undefined
       if (!state.isRunning) return v2.token
