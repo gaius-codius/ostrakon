@@ -713,3 +713,80 @@ describe('front matter written by other tools', () => {
     expect(parseNote(serializeNote(crlf)).text).toBe('a\r\nb')
   })
 })
+
+// A lock planted as another process left it: `owner` as every version writes it, and `owner.v2`.
+const plant = (dir: MemDir, id: string, owner: string, v2?: string) => {
+  dir.dirs.set(`${LOCKS}/${id}`, dir.clock)
+  dir.put(`${LOCKS}/${id}/owner`, owner)
+  if (v2 !== undefined) dir.put(`${LOCKS}/${id}/owner.v2`, v2)
+}
+
+const changed = async (store: ReturnType<typeof createStore>, io: ReturnType<typeof memIO>, id: string) =>
+  store
+    .change(io, id, note => ({ ...note, text: 'changed' }))
+    .then(
+      () => 'saved',
+      (e: Error) => e.message,
+    )
+
+describe('lock owners across time zones and versions (#210)', () => {
+  const setUp = async () => {
+    const dir = new MemDir()
+    dir.running.set(1, { started: 'Mon-Dec-21-21:57:21-2026', utc: 'Mon-Dec-21-10:57:21-2026' })
+    const io = memIO(dir, { pid: 1 })
+    const store = createStore()
+    await store.loadAll(io)
+    const made = await store.create(io, { text: 'original', by: 'you', project: CC })
+    return { dir, io, store, id: made.id }
+  }
+
+  test('a live owner whose zone prints its start another way keeps its lock', async () => {
+    const { dir, io, store, id } = await setUp()
+    // Process 7 wrote its start in its own zone; this session reads it in another, but UTC agrees.
+    dir.running.set(7, { started: 'Mon-Dec-21-11:57:21-2026', utc: 'Mon-Dec-21-10:57:00-2026' })
+    plant(dir, id, 'tok 7 Mon-Dec-21-12:57:00-2026\n', 'ostrakon-lock 2\ntok 7 Mon-Dec-21-10:57:00-2026\n')
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('an older version’s lock is live when its start matches in either form', async () => {
+    const { dir, io, store, id } = await setUp()
+    dir.running.set(7, { started: 'Mon-Dec-21-21:00:00-2026', utc: 'Mon-Dec-21-10:00:00-2026' })
+    // An older session that ran with TZ=UTC wrote only `owner`.
+    plant(dir, id, 'tok 7 Mon-Dec-21-10:00:00-2026\n')
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('a lock whose owner has exited is taken over, whichever files it has', async () => {
+    const { dir, io, store, id } = await setUp()
+    plant(dir, id, 'tok 7 Mon-Dec-21-12:57:00-2026\n', 'ostrakon-lock 2\ntok 7 Mon-Dec-21-10:57:00-2026\n')
+    expect(await changed(store, io, id)).toBe('saved')
+    expect(dir.get(`${LOCKS}/${id}/owner.v2`)).toBeUndefined()
+  })
+
+  test('another version’s owner.v2 is never taken over, even with its owner gone', async () => {
+    const { dir, io, store, id } = await setUp()
+    plant(dir, id, 'tok 7 x\n', 'ostrakon-lock 3\nwhatever comes next\n')
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('an owner.v2 cut short leaves the call to owner', async () => {
+    const { dir, io, store, id } = await setUp()
+    plant(dir, id, 'tok 7 Mon-Dec-21-12:57:00-2026\n', 'ostrakon-lock 2\ntok 7')
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
+  test('a lock this version takes names its owner in both files, and leaves nothing when released', async () => {
+    const { dir, io, store, id } = await setUp()
+    let seen: { owner?: string; v2?: string } = {}
+    const write = io.write
+    io.write = async (path, text) => {
+      if (path.endsWith('.tmp') && dir.dirs.has(`${LOCKS}/${id}`)) seen = { owner: dir.get(`${LOCKS}/${id}/owner`), v2: dir.get(`${LOCKS}/${id}/owner.v2`) }
+      await write(path, text)
+    }
+    expect(await changed(store, io, id)).toBe('saved')
+    expect(seen.owner).toMatch(/^\w+ 1 Mon-Dec-21-21:57:21-2026\n$/)
+    expect(seen.v2).toMatch(/^ostrakon-lock 2\n\w+ 1 Mon-Dec-21-10:57:21-2026\n$/)
+    expect(seen.owner?.split(' ')[0]).toBe(seen.v2?.split('\n')[1]?.split(' ')[0])
+    expect(dir.names(LOCKS)).toEqual([])
+  })
+})

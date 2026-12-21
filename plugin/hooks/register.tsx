@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, Register } from 'claude-code'
 
-import type { Fill, Note, NoteProblem, NoteProject, NoteStatus, PaneState, SyncState } from '../types'
+import type { Fill, Note, NoteProject, NoteStatus, PaneState, SyncState } from '../types'
 import { focusMove, needsView, pagedSlot, routeFocus, stepOf } from '../src/focus'
 import { drawField, drawnTyped, emptiedAfter, settleDrawn } from '../src/fields'
 import type { Action, Ctx, Focus, Line } from '../src/model'
