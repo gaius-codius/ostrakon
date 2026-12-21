@@ -4,7 +4,6 @@ import type { Elements, EngineInterface, Register } from 'claude-code'
 import type { Fill, Note, NoteProblem, NoteProject, NoteStatus, PaneState, SyncState } from '../types'
 import { focusMove, needsView, pagedSlot, routeFocus, stepOf } from '../src/focus'
 import { drawField, drawnTyped, emptiedAfter, settleDrawn } from '../src/fields'
-import { createMirrorStore } from '../src/mirror'
 import type { Action, Ctx, Focus, Line } from '../src/model'
 import {
   bundleText,
@@ -50,13 +49,10 @@ import {
 import type { HarvestMode } from '../src/harvest'
 import { basename, folderKey, folderNotes, normalizeRemote } from '../src/project'
 import { freshReport, withProblem } from '../src/report'
-import { StorageError, cacheDirOf, createStore } from '../src/store'
+import { PS_UTC_ENV, StorageError, cacheDirOf, createStore, lstartOf } from '../src/store'
 import type { NewNote, StoreIO } from '../src/store'
-import { createSync, hashOf } from '../src/sync/core'
-import type { Sync, SyncIO } from '../src/sync/core'
-import { ARCHIVE_FOLDER, folderAdapter } from '../src/sync/folder'
-import type { MirrorIO } from '../src/sync/folder'
-import { hubAdapter } from '../src/sync/hub'
+import { createSyncCoordinator } from '../src/sync/coordinator'
+import type { SyncCoordinator, SyncHost } from '../src/sync/coordinator'
 import { UPDATE_LOOK_MS, cacheOf, isMarketplaceRoot, isStale, newestTag, noticeOf, shown, versionOf } from '../src/update'
 import type { Version } from '../src/update'
 import {
@@ -167,14 +163,9 @@ let turnState = freshTurns(Date.now())
 // register, started at session start. Each has a sync of its own (src/sync/core.ts).
 const hubOptions = { url: '', token: '' }
 const mirrorOptions = { dir: '' }
-type Syncing = { name: 'hub' | 'mirror'; target: string; sync: Sync }
-let syncs: Syncing[] = []
-let isSyncRunning = false
-// True once startSync has added every sync it will run (the mirror's after a wait).
-let isSyncSet = false
-let isPushScheduled = false
-// How soon after a local change it goes out (SPEC §7.1).
-const PUSH_DEBOUNCE_MS = 1000
+// The session's sync (src/sync/coordinator.ts): made at session start, once per loaded module (a
+// reload starts fresh loops; the old loops' timers stop with the old module).
+let syncer: SyncCoordinator | undefined
 
 // The load report for `ostrakon doctor` (src/report.ts): replaced at session start, and saved
 // then and, after a problem, on the next poll.
@@ -258,13 +249,14 @@ const storeIO = async ($: EngineInterface): Promise<StoreIO> => ({
   hostname: async () => (await $.fs.read('/etc/hostname').then(String, () => '')).trim() || (await $.process.run(['uname', '-n'])).stdout,
   // process.run's parent is this Claude Code process (checked: its PPID is the claude binary).
   processId: async () => Number((await $.process.run(['sh', '-c', 'echo $PPID'])).stdout.trim()) || undefined,
+  // As this session's zone prints it (every version's `owner` file), and in UTC (`owner.v2`).
   processState: async pid => {
-    const listed = await $.process.run(['ps', '-o', 'lstart=', '-p', String(pid)])
-    const started = listed.stdout.trim().replaceAll(/\s+/g, '-')
-    if (listed.exitCode === 0 && started !== '') return { isRunning: true, started }
-    // procps ps exits 1 with no output for a pid that doesn't exist; anything else is unknown.
-    if (listed.exitCode === 1 && started === '' && listed.stderr.trim() === '') return { isRunning: false }
-    return undefined
+    const argv = ['ps', '-o', 'lstart=', '-p', String(pid)]
+    const [listed, inUtc] = await Promise.all([$.process.run(argv), $.process.run(argv, { env: { ...PS_UTC_ENV } })])
+    const local = lstartOf(listed.exitCode, listed.stdout, listed.stderr)
+    const utc = lstartOf(inUtc.exitCode, inUtc.stdout, inUtc.stderr)
+    if (local === undefined || utc === undefined || local.isRunning !== utc.isRunning) return undefined
+    return local.isRunning && utc.isRunning ? { ...local, utc: utc.started } : local
   },
   warn: text => noteProblem($, 'storage', text),
   now: () => $.clock.now(),
@@ -273,7 +265,7 @@ const storeIO = async ($: EngineInterface): Promise<StoreIO> => ({
   publish: async (merged, broken) => {
     await update($, notes, () => merged)
     await update($, problems, () => broken)
-    schedulePush($)
+    syncer?.schedulePush()
     // Every change reaches the pane here (a scan, the hub's or a mirror's, a send, Claude's archive):
     // an edit whose note just left the list goes to the list at once.
     if (await read($, isOpen)) await leaveGoneEdit($)
@@ -281,77 +273,6 @@ const storeIO = async ($: EngineInterface): Promise<StoreIO> => ({
 })
 
 // ---- sync ----
-
-// A local change goes out a second after it lands; changes within that second go together.
-const schedulePush = ($: EngineInterface) => {
-  if (syncs.length === 0 || isPushScheduled) return
-  isPushScheduled = true
-  $.clock.after(PUSH_DEBOUNCE_MS, () => {
-    isPushScheduled = false
-    for (const syncing of syncs) {
-      syncing.sync.push(syncIO($, syncing)).catch(error => noteProblem($, 'sync', error))
-    }
-  })
-}
-
-// A short name for a hub or mirror (kept as it was in P4, so the hub's cache file keeps its name).
-const tagOf = (text: string) => {
-  let tag = 0
-  for (const char of text) tag = (Math.imul(tag, 31) + char.charCodeAt(0)) >>> 0
-  return tag.toString(36)
-}
-
-// Machine-local, per hub or mirror folder: which revisions it holds (src/sync/core.ts).
-const syncCachePath = async ($: EngineInterface, syncing: Syncing) => `${cacheDirOf(await cacheEnv($))}/sync-${syncing.name}-${tagOf(syncing.target)}.json`
-
-// Each sync's status for the footer (named outright: the engine lists what a module reads and writes).
-const setSyncState = ($: EngineInterface, syncing: Syncing, fn: (state: SyncState) => SyncState) =>
-  syncing.name === 'hub' ? update($, syncState, fn) : update($, mirrorState, fn)
-
-const syncIO = ($: EngineInterface, syncing: Syncing): SyncIO => ({
-  local: () => read($, notes),
-  current: async () => {
-    await store.scan(await storeIO($))
-    return read($, notes)
-  },
-  // A local revision any sync holds refused is kept as a new note before a newer copy replaces it,
-  // whichever sync brought that copy, and whichever session saw the refusal (#190).
-  absorb: async incoming => {
-    await Promise.all(syncs.map(other => other.sync.ready(syncIO($, other))))
-    return store.absorb(await storeIO($), incoming, local => syncs.some(other => other.sync.holds(local)))
-  },
-  load: async () => {
-    const path = await syncCachePath($, syncing)
-    return (await $.fs.exists(path)) ? String(await $.fs.read(path)) : undefined
-  },
-  save: async text => {
-    const path = await syncCachePath($, syncing)
-    await $.process.run(['mkdir', '-p', path.replace(/\/[^/]+$/, '')])
-    const tmp = `${path}.${Math.random().toString(36).slice(2)}.tmp`
-    await $.fs.write(tmp, text)
-    const moved = await $.process.run(['mv', '-f', tmp, path])
-    if (moved.exitCode !== 0) {
-      await $.process.run(['rm', '-f', tmp]).catch(() => undefined)
-      throw new Error(`couldn't save ${path}: ${moved.stderr.trim()}`)
-    }
-  },
-  // Under a lock named after the cache file, in the machine's lock folder (#206).
-  exclusive: async work =>
-    store.exclusive(
-      await storeIO($),
-      `cache-${hashOf(await syncCachePath($, syncing))}`,
-      work,
-      'another session kept the sync cache busy; saving it next round',
-    ),
-  status: async status => {
-    // A refusal (a wrong token, a note the hub won't take) goes in the load report too; being
-    // offline is ordinary (a laptop away from home), so it stays in the footer only.
-    if (status.problem !== '' && status.problem !== 'offline') recordProblem($, syncing.name, status.problem)
-    // The status as it stands when the write lands: a write that waited never puts back an older one.
-    await setSyncState($, syncing, () => ({ isOn: true, ...syncing.sync.status() }))
-  },
-  warn: text => noteProblem($, 'sync', text),
-})
 
 // The footer's status while the hub or the mirror can't be reached or refuses a note; nothing
 // while they work, or before first contact.
@@ -367,25 +288,6 @@ const syncStatusesOf = (hub: SyncState, mirror: SyncState) => {
   const kept = (hub.kept ?? 0) + (mirror.kept ?? 0)
   return [syncStatusOf(hub, 'hub offline'), syncStatusOf(mirror, 'mirror unavailable'), kept > 0 ? TEXT.kept(kept) : ''].filter(text => text !== '')
 }
-
-// The mirror's stores: its folder's live notes and its Archive folder's archived ones (files in
-// the folders themselves, locks apart from the notes folder's), and what each last published.
-type MirrorView = { notes: Record<string, Note>; problems: NoteProblem[] }
-const mirror = { live: createMirrorStore(), archive: createMirrorStore() }
-const mirrorViews: { live: MirrorView; archive: MirrorView } = { live: { notes: {}, problems: [] }, archive: { notes: {}, problems: [] } }
-
-const mirrorIO = async ($: EngineInterface, which: 'live' | 'archive'): Promise<MirrorIO> => ({
-  ...(await storeIO($)),
-  // OSTRAKON_DIR names the notes folder, never the mirror.
-  env: await cacheEnv($),
-  warn: text => noteProblem($, 'sync', text),
-  shown: async () => mirrorViews[which],
-  publish: async (merged, broken) => {
-    mirrorViews[which] = { notes: merged, problems: broken }
-  },
-  view: () => mirrorViews[which].notes,
-  problems: () => mirrorViews[which].problems,
-})
 
 // This session's project: the normalized git remote when there is one, else the root's path.
 const currentProject = async ($: EngineInterface): Promise<NoteProject> => {
@@ -404,7 +306,7 @@ const currentProject = async ($: EngineInterface): Promise<NoteProject> => {
 // that hadn't arrived (an archive on the phone) would lose to this machine's older copy. Notes that
 // arrive later join on a later poll.
 const joinFolderNotes = async ($: EngineInterface) => {
-  if (!isProjectKnown || !isSyncSet || !syncs.every(syncing => syncing.sync.status().isOnline)) return
+  if (!isProjectKnown || !syncer?.isEveryOnline()) return
   const into = project
   const from = folderKey(into.path)
   const waiting = folderNotes(Object.values(await read($, notes)), into)
@@ -1709,50 +1611,22 @@ const prunePicks = async ($: EngineInterface) => {
   if (dropped > 0) toast($, TOAST.pickDropped(dropped))
 }
 
-// A path with ~ expanded, symlinks and `.`/`..` resolved (realpath -m: parts that don't exist yet
-// are fine); as written, less a trailing slash, where realpath can't say.
-const resolved = async ($: EngineInterface, path: string) => {
-  const home = ((await $.env.get('HOME')) ?? '').replace(/\/+$/, '')
-  const expanded = path.replace(/^~(?=\/|$)/, home).replace(/(?<=.)\/+$/, '')
-  const real = await $.process.run(['realpath', '-m', '--', expanded]).catch(() => undefined)
-  return real?.exitCode === 0 && real.stdout.trim().startsWith('/') ? real.stdout.trim() : expanded
-}
-
-// Starts the hub's and the mirror's pull loops once per loaded module (a reload starts fresh ones;
-// the old loops' timers stop with the old module).
-const startSync = async ($: EngineInterface) => {
-  if (isSyncRunning) return
-  isSyncRunning = true
-  syncs = []
-  if (hubOptions.url !== '') {
-    const adapter = hubAdapter((url, init) => $.http.fetch(url, init), hubOptions.url, hubOptions.token)
-    syncs.push({ name: 'hub', target: hubOptions.url, sync: createSync(adapter) })
-  }
-  if (mirrorOptions.dir !== '') {
-    // One name per folder however it's spelled (symlinks, `..`): its locks and memory go by it.
-    const dir = await resolved($, mirrorOptions.dir)
-    mirror.live = createMirrorStore(dir)
-    mirror.archive = createMirrorStore(`${dir}/${ARCHIVE_FOLDER}`)
-    const adapter = folderAdapter(
-      mirror.live,
-      mirror.archive,
-      () => mirrorIO($, 'live'),
-      () => mirrorIO($, 'archive'),
-      async () => resolved($, `${store.root(await storeIO($))}/notes`),
-      async id => (await read($, notes))[id],
-    )
-    syncs.push({ name: 'mirror', target: mirrorOptions.dir, sync: createSync(adapter) })
-  }
-  for (const syncing of syncs) {
-    void setSyncState($, syncing, state => ({ ...state, isOn: true }))
-    syncing.sync.run(
-      syncIO($, syncing),
-      (ms, fn) => void $.clock.after(ms, fn),
-      () => true,
-    )
-  }
-  isSyncSet = true
-}
+// What the session's sync needs from the engine. $ stays in this file: the coordinator gets closures.
+const syncHost = ($: EngineInterface): SyncHost => ({
+  storeIO: () => storeIO($),
+  local: () => read($, notes),
+  fetch: (url, init) => $.http.fetch(url, init),
+  realpath: async path => {
+    const real = await $.process.run(['realpath', '-m', '--', path])
+    return real.exitCode === 0 ? real.stdout.trim() : undefined
+  },
+  after: (ms, fn) => void $.clock.after(ms, fn),
+  setState: async (name, fn) => {
+    await (name === 'hub' ? update($, syncState, fn) : update($, mirrorState, fn))
+  },
+  report: (where, message) => recordProblem($, where, message),
+  warn: (where, error) => noteProblem($, where, error),
+})
 
 // ---- update notice (src/update.ts) ----
 
@@ -1881,7 +1755,12 @@ export const register: Register = (on, options) => {
         .then(() => joinFolderNotes($))
         .catch(error => reportStorage($, error))
     })
-    void startSync($).catch(error => noteProblem($, 'sync', error))
+    syncer ??= createSyncCoordinator(
+      () => store,
+      () => ({ hubUrl: hubOptions.url, hubToken: hubOptions.token, mirrorDir: mirrorOptions.dir }),
+      syncHost($),
+    )
+    void syncer.start().catch(error => noteProblem($, 'sync', error))
     // The version this module runs, then the update notice: now and hourly (it reaches the network
     // once a day at most). Not awaited: git may take a while.
     runningVersion = await manifestVersion($).catch(() => undefined)
@@ -1919,7 +1798,7 @@ export const register: Register = (on, options) => {
         .catch(error => reportStorage($, error))
       // The sync loops live on, but each publishes its status only when it changes: say it again,
       // or the footer forgets an offline hub or a refused note until something changes.
-      for (const syncing of syncs) void setSyncState($, syncing, () => ({ isOn: true, ...syncing.sync.status() }))
+      syncer?.restate()
     })
     return ended
   })
