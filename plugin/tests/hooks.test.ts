@@ -1997,3 +1997,22 @@ test('a 64 KB note of words or of one unbroken run draws each keystroke in under
   // from its whole text about 300 ms. Now about 3 to 5 ms, as over short notes.
   for (const took of middle) expect(took).toBeLessThan(20)
 })
+
+test('a lock the mod takes names its owner as the session’s zone prints its start, and in UTC (#210)', async ($, on) => {
+  const dir = fixture()
+  dir.running.set(4242, { started: 'Mon-Dec-21-21:57:21-2026', utc: 'Mon-Dec-21-10:57:21-2026' })
+  const owners: string[] = []
+  dir.holdWrite = path => {
+    if (path.endsWith('.tmp')) {
+      for (const [name, file] of dir.files) if (name.includes('/.cache/ostrakon/locks/') && /\/owner(\.v2)?$/.test(name)) owners.push(file.text)
+    }
+    return undefined
+  }
+  const { world } = await startSession($, on, dir)
+  // Archiving changes a note under its lock.
+  const archive = world.tools.find(tool => tool.name === 'archive')?.registeredAs ?? ''
+  await $.tool.call({ tool: archive, id: '01JA7K2M3Q9X4ZB6C8D0EFGH01' } as never)
+  expect(noteIn(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH01').status).toBe('archived')
+  expect(owners.some(text => /^\w+ 4242 Mon-Dec-21-21:57:21-2026\n$/.test(text))).toBe(true)
+  expect(owners.some(text => /^ostrakon-lock 2\n\w+ 4242 Mon-Dec-21-10:57:21-2026\n$/.test(text))).toBe(true)
+})

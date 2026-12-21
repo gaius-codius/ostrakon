@@ -9,7 +9,8 @@ export type MemFile = { text: string; mtimeMs: number }
 export class MemDir {
   files = new Map<string, MemFile>()
   dirs = new Map<string, number>() // lock directories → creation time
-  running = new Map<number, string>([[4242, 'boot']]) // running process ids → start time
+  // running process ids → start time, or both its forms (as this process's zone prints it, and in UTC)
+  running = new Map<number, string | { started: string; utc: string }>([[4242, 'boot']])
   unknowable = new Set<number>() // pids whose state can't be looked up
   warnings: string[] = []
   writeGate: Promise<void> | undefined // fs.write waits for it: a slow disk
@@ -114,7 +115,8 @@ export const memIO = (dir: MemDir, options: { root?: string; host?: string; pid?
     processState: async pid => {
       if (dir.unknowable.has(pid)) return undefined
       const started = dir.running.get(pid)
-      return started === undefined ? { isRunning: false } : { isRunning: true, started }
+      if (started === undefined) return { isRunning: false }
+      return typeof started === 'string' ? { isRunning: true, started } : { isRunning: true, ...started }
     },
     warn: text => {
       dir.warnings.push(text)

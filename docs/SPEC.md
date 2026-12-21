@@ -304,7 +304,8 @@ check why the cache test is flaky on CI. started after the redis bump, only on t
 - **Parsing:** a strict, small YAML subset with its own parser and serializer (no dependency). An unparseable file is **skipped and reported**, never overwritten. Keys this mod doesn't own are kept verbatim.
 - **Writes** go to a temp file of their own, then `mv` puts it in place in one step. The file is read back after the rename; if another writer replaced it meanwhile, it's re-read on the next poll.
 - **Changing a note** takes a per-note lock, reads every copy of that id fresh, merges them, applies the change and writes `<id>.md`.
-- **Locks** coordinate the sessions on one machine only; machines reconcile through copies and the merge, never through locks on a synced folder. They live in `~/.cache/ostrakon/locks/<id>/` (`mkdir` plus an `owner` file with a random token, the owning process id and its start time).
+- **Locks** coordinate the sessions on one machine only; machines reconcile through copies and the merge, never through locks on a synced folder. They live in `~/.cache/ostrakon/locks/<id>/` (`mkdir` plus an `owner` file with a random token, the owning process id and its start time as `ps` prints it in that process's time zone).
+  - Beside it, `owner.v2` holds `ostrakon-lock 2` and the same owner with its start time in UTC and the C locale, so processes in different time zones agree about a live owner. A reader goes by `owner.v2` when it's whole (it ends with its newline) and names the same owner as `owner`; a lock without one (written by an older version) is live while its owner's start matches in either form. A lock whose `owner.v2` names another version, or can't be read, is freed only once the process `owner` names is confirmed gone (with no `owner`, after the 60 s an ownerless lock waits), never on a start that differs. So is a lock whose two files name different owners, once both are gone. Older versions read only `owner`, which is why it stays until a later release drops it.
   - A lock is taken over **only when that exact process is confirmed gone**; a failed lookup never counts as gone. A live owner keeps its lock however long it stalls, and waiters give up after about 3 s.
   - Recovery runs under a guard so one session recovers each abandoned lock. An ownerless lock (a crash between `mkdir` and the owner write) is cleared after 60 s.
   - Note ids are restricted to `[0-9A-Za-z_-]` because they name files and locks.
@@ -337,6 +338,7 @@ type SyncAdapter = {
 }
 ```
 - **The core** (`plugin/src/sync/core.ts`) owns everything else: merge (§6.3), the change queue, backoff and status (shown in the pane footer, not the status line).
+- **The coordinator** (`plugin/src/sync/coordinator.ts`) runs a session's syncs over its store: the hub's and the mirror's, a push a second after each local change, refusals checked across both before a note is taken in, the machine's shared sync cache per hub or mirror, and the mirror's path resolved once. It doesn't use the engine; the mod hands it the calls it needs, so a process outside Claude Code can run it too.
 - **What the other side holds:** a fingerprint per note id, cached per machine (`~/.cache/ostrakon/`). A local note whose fingerprint matches is never sent. Each session's first pull is a full one, so a note missing locally comes back.
 - **Push timing:** after every local change, with a 1 s debounce. Pull is a long poll.
 - **Offline first:** the local directory is always the truth for the UI; adapters only reconcile.
