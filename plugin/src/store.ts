@@ -430,6 +430,12 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
 
   const owns = async (io: StoreIO, lock: Lock) => (await ownerOf(io, lock.path))?.token === lock.token
 
+  // A lock directory with no owner named: abandoned once it's older than any writer could still be.
+  const ownerlessAs = async (io: StoreIO, path: string) => {
+    const made = await io.stat(path).catch(() => undefined)
+    return made && (await io.now()) - made.mtimeMs > OWNERLESS_LOCK_MS ? `ownerless${Math.floor(made.mtimeMs)}` : undefined
+  }
+
   // Names the abandoned instance of a lock (its dead owner's token, or the creation time of an old
   // ownerless one), or undefined when it may still be in use or that can't be told.
   const abandonedAs = async (io: StoreIO, path: string) => {
@@ -437,25 +443,29 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     if (v2 === 'other') {
       // Another version's lock, or one this can't read: no start time to judge by, so it's freed
       // only once the process `owner` names is confirmed gone, and never on a mismatch.
+      // With no `owner` either, it's an ownerless lock, judged by its age as older versions do.
       const owner = await ownerOf(io, path)
-      if (!owner || !(owner.pid > 0)) return undefined
+      if (!owner) return ownerlessAs(io, path)
+      if (!(owner.pid > 0)) return undefined
       const state = await io.processState(owner.pid).catch(() => undefined)
       return state?.isRunning === false ? owner.token : undefined
     }
     if (v2 !== undefined) {
-      // Two files that name different owners aren't one owner's lock: never cleared on that.
+      // Two files that name different owners aren't one owner's lock: never cleared on a start
+      // that differs, only once both processes are confirmed gone.
       const owner = await ownerOf(io, path)
-      if (owner && (owner.token !== v2.token || owner.pid !== v2.pid)) return undefined
+      if (owner && (owner.token !== v2.token || owner.pid !== v2.pid)) {
+        if (!(owner.pid > 0)) return undefined
+        const [one, other] = await Promise.all([v2.pid, owner.pid].map(pid => io.processState(pid).catch(() => undefined)))
+        return one?.isRunning === false && other?.isRunning === false ? owner.token : undefined
+      }
       const state = await io.processState(v2.pid).catch(() => undefined)
       if (state === undefined) return undefined
       if (!state.isRunning) return v2.token
       return state.utc !== undefined && state.utc !== v2.utc ? v2.token : undefined
     }
     const owner = await ownerOf(io, path)
-    if (!owner) {
-      const made = await io.stat(path).catch(() => undefined)
-      return made && (await io.now()) - made.mtimeMs > OWNERLESS_LOCK_MS ? `ownerless${Math.floor(made.mtimeMs)}` : undefined
-    }
+    if (!owner) return ownerlessAs(io, path)
     if (!(owner.pid > 0) || owner.started === '') return undefined
     const state = await io.processState(owner.pid).catch(() => undefined)
     if (state === undefined) return undefined

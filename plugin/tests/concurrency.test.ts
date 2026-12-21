@@ -799,6 +799,23 @@ describe('lock owners across time zones and versions (#210)', () => {
     expect(await changed(store, io, id)).toContain('being changed')
   })
 
+  test('owner files that name different owners are freed once both owners have exited', async () => {
+    const { dir, io, store, id } = await setUp()
+    plant(dir, id, 'new 8 L8\n', 'ostrakon-lock 2\nold 7 U7\n')
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
+  test('an unreadable owner.v2 with no owner is freed as an ownerless lock, once it’s old', async () => {
+    const { dir, io, store, id } = await setUp()
+    dir.dirs.set(`${LOCKS}/${id}`, dir.clock)
+    dir.put(`${LOCKS}/${id}/owner.v2`, 'ostrakon-lock 2\ntok 7 U7\n')
+    const read = io.read
+    io.read = async path => (path.endsWith('/owner.v2') ? Promise.reject(new Error('EACCES')) : read(path))
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.clock += 61_000
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
   test('an owner.v2 cut short leaves the call to owner', async () => {
     const { dir, io, store, id } = await setUp()
     plant(dir, id, 'tok 7 Mon-Dec-21-12:57:00-2026\n', 'ostrakon-lock 2\ntok 7')
