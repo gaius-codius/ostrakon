@@ -36,6 +36,20 @@ qstopall                             # stop every QA session; reports store chan
 - Check `$QA_DIR/debug-<name>.log` for errors from the mod.
 - For a fixed set of notes (a crowded list, several projects), use the screenshot fixtures instead: `source tools/screens/lib.sh`, then `start <fixture> 160 40`, `keys`, `shot` (fixtures are in `tools/screens/fixture.py`).
 
+## The folder mirror and Obsidian
+
+Give the sessions a mirror in a test vault (`qstart <branch>-a /tmp/ostrakon-qa-<branch>/vault/Ostrakon`) and drive a QA Obsidian over CDP with `tools/qa/obs.cjs` (JS in the page; `app` is Obsidian's API) and `tools/qa/type.cjs` (types into a file as a person would). Both need `playwright-core`: install it under the QA folder and point `NODE_PATH` there.
+
+- **Start Obsidian with its own config and profile.** Plain `obsidian`, even `obsidian --version`, opens the person's own profile and vault. Run the app directly, and register the test vault in that profile's `obsidian.json`:
+  ```bash
+  XDG_CONFIG_HOME=$QA_DIR/xdg electron43 /usr/lib/obsidian/app.asar \
+    --user-data-dir=$QA_DIR/obsidian --remote-debugging-port=9333 &
+  ```
+  Check port 9333 is free first. Stop it by its PID when done.
+- Keep it off the person's screen: move its window to a hidden workspace (`hyprctl clients` for its address, then `hl.dsp.window.move({ workspace = "special:qa", follow = false, window = "address:…" })` through `hyprctl dispatch`).
+- Set the test vault's deleted files to go to its own `.trash` before deleting a note, not the system trash.
+- **Locks stay in `~/.cache/ostrakon/locks/`,** whatever `OSTRAKON_CACHE` says: they guard the notes for every session on the machine. A QA mirror leaves an empty `mirror.<tag>` folder there. Report it; don't remove anything there.
+
 ## The hub
 
 Start a test hub with its own data, port and token, the way `tools/phone/run.sh` does:

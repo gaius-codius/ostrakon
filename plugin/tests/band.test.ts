@@ -130,7 +130,8 @@ describe('pocketOf', () => {
     }
   })
 
-  test('the harvest row stays one line within the columns, with chips or without', () => {
+  // Hundreds of layouts, about 1.5 s alone: room past the 5 s default for a loaded machine.
+  test('the harvest row stays one line within the columns, with chips or without', { timeoutMs: 20_000 }, () => {
     const proposals = Array.from({ length: 12 }, (_, i) => note(`${LONG} ${i}`, i, { by: 'claude', status: 'proposed' }))
     for (const columns of [60, 100, 160]) expect(harvestOf(proposals.slice(0, 5), columns, OPENER).chips.length).toBeGreaterThan(0)
     // Down to `✎ +12 ;0 keep all`, the narrowest the row gets.

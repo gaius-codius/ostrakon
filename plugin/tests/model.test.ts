@@ -378,7 +378,8 @@ describe('model', () => {
     expect(performance.now() - started).toBeLessThan(500)
   })
 
-  test('the bounded cut, row cut and wrap give what the whole-text ones gave (#191)', () => {
+  // Hundreds of layouts, about 1.5 s alone: room past the 5 s default for a loaded machine.
+  test('the bounded cut, row cut and wrap give what the whole-text ones gave (#191)', { timeoutMs: 20_000 }, () => {
     // The measures as they were, reading the whole text.
     const cellsOld = (text: string) => cells(text)
     const cutOld = (text: string, width: number) => {
