@@ -338,6 +338,7 @@ type SyncAdapter = {
 }
 ```
 - **The core** (`plugin/src/sync/core.ts`) owns everything else: merge (§6.3), the change queue, backoff and status (shown in the pane footer, not the status line).
+- **The coordinator** (`plugin/src/sync/coordinator.ts`) runs a session's syncs over its store: the hub's and the mirror's, a push a second after each local change, refusals checked across both before a note is taken in, the machine's shared sync cache per hub or mirror, and the mirror's path resolved once. It doesn't use the engine; the mod hands it the calls it needs, so a process outside Claude Code can run it too.
 - **What the other side holds:** a fingerprint per note id, cached per machine (`~/.cache/ostrakon/`). A local note whose fingerprint matches is never sent. Each session's first pull is a full one, so a note missing locally comes back.
 - **Push timing:** after every local change, with a 1 s debounce. Pull is a long poll.
 - **Offline first:** the local directory is always the truth for the UI; adapters only reconcile.

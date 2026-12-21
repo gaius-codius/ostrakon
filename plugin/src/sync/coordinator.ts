@@ -46,7 +46,7 @@ export type SyncHost = {
 export const resolvePath = async (path: string, home: string | undefined, realpath: (path: string) => Promise<string | undefined>) => {
   const root = (home ?? '').replace(/\/+$/, '')
   const expanded = path.replace(/^~(?=\/|$)/, root).replace(/(?<=.)\/+$/, '')
-  const real = await realpath(expanded).catch(() => undefined)
+  const real = (await realpath(expanded).catch(() => undefined))?.trim()
   return real?.startsWith('/') ? real : expanded
 }
 

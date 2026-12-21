@@ -69,8 +69,10 @@ export const engineOver = (on: On, dir: MemDir) => {
         return ran(answered.exitCode, answered.stdout)
       }
       case 'ps': {
+        // In UTC and the C locale only when asked for both, as a caller pinning them would.
         const state = await io.processState(Number(last))
-        return state?.isRunning ? ran(0, `${state.started}\n`) : ran(1)
+        const isUtc = e.init?.env?.TZ === 'UTC' && e.init?.env?.LC_ALL === 'C'
+        return state?.isRunning ? ran(0, `${isUtc ? (state.utc ?? state.started) : state.started}\n`) : ran(1)
       }
       default:
         return ran(127, '', `${command}: not mocked`)

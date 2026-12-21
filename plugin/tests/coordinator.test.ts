@@ -126,6 +126,8 @@ describe('sync coordinator', () => {
     expect(await resolvePath('/home/me/link/vault', '/home/me/', real)).toBe('/mnt/vault')
     // realpath can't say (missing, or it failed): as written, less a trailing slash.
     expect(await resolvePath('~/other/', '/home/me', real)).toBe('/home/me/other')
+    // realpath's own output, newline and all, names the same folder.
+    expect(await resolvePath('~/vault', '/home/me', async () => '/mnt/vault\n')).toBe('/mnt/vault')
     expect(await resolvePath('~', '/home/me', async () => Promise.reject(new Error('no realpath')))).toBe('/home/me')
   })
 })
