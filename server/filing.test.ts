@@ -804,10 +804,11 @@ describe.skipIf(!Bun.which('claude'))('the pinned invocation, run by the real cl
       }),
     )
     writeFileSync(join(config, '.mcp.json'), JSON.stringify({ mcpServers: { y: { command: 'true' } } }))
-    // The fake gh stays; claude is the real one, through a wrapper that adds what shows the session.
+    // The fake gh stays; claude is the real one, through a wrapper that adds what shows the session. It
+    // leaves the PATH first: a launcher that looks `claude` up there would start the wrapper again, without end.
     writeFileSync(
       join(f.bin, 'claude'),
-      `#!/usr/bin/env bash\nprintf '%s\\n' "$PWD" > "${f.bin}/cwd"\nls -A > "${f.bin}/ls"\nexec ${real} "$@" --output-format stream-json --verbose --include-hook-events > "${f.bin}/stream"\n`,
+      `#!/usr/bin/env bash\nprintf '%s\\n' "$PWD" > "${f.bin}/cwd"\nls -A > "${f.bin}/ls"\nPATH=\${PATH#"${f.bin}:"}\nexec ${real} "$@" --output-format stream-json --verbose --include-hook-events > "${f.bin}/stream"\n`,
     )
     chmodSync(join(f.bin, 'claude'), 0o755)
     f.hub.CLAUDE_CODE_PLUGIN_DIRS = join(import.meta.dir, '../plugin')

@@ -6,6 +6,8 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Added
 
 - `ostrakon sync` keeps your notes in sync with the hub and the mirror folder while no Claude Code session runs. `./install.sh --sync` runs it as a systemd user service, `ostrakon sync --status` and `ostrakon doctor` say how it's doing, and `ostrakon update` restarts it (README, Sync with no session running).
@@ -18,6 +20,8 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Changed
 
+- After updating, restart every open Claude Code session. One still on an older version can take a newer one's locks and drop its sync records, which can lose text.
+- Tested with Claude Code 2.1.356 and Bun 1.5.0.
 - A notes folder or mirror folder that held notes and is now missing or empty (a drive not mounted) is left alone. Sessions and `ostrakon jot` save nothing there and say so, rather than making a new folder; before, a mirror's only note could be archived, or every note written onto the bare mount point. To start over in an empty folder, put any file in it.
 - `ostrakon jot` refuses a note over 64 KB.
 - The hub refuses a note over 64 KB, from sync, `/api/jot` and the phone. A note it already holds over the cap still syncs, but can't grow.
@@ -245,7 +249,8 @@ The first public release.
 - `ostrakon pair`: a QR code with a one-time code (5 minutes, works once) pairs a phone with the hub; `--token` prints the long-lived link instead.
 - The `ostrakon` command (`pair`, `hub`, `update`, `version`), `install.sh` and `update.sh`.
 
-[Unreleased]: https://github.com/gaius-codius/ostrakon/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/gaius-codius/ostrakon/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/gaius-codius/ostrakon/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/gaius-codius/ostrakon/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/gaius-codius/ostrakon/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/gaius-codius/ostrakon/compare/v0.8.1...v0.9.0

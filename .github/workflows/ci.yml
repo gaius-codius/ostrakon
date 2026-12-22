@@ -70,7 +70,7 @@ jobs:
       run:
         shell: bash
     env:
-      SHA256: "e8735d37521f49c31d65c3dcd8c0c8babe6d1f5f72c2066346b3ae88d32ac31d"
+      SHA256: "b4dfb333d3555e8ca9bc0a3cb44303f124902b8014aaf63f61088f937606c0d2"
       DISABLE_AUTOUPDATER: 1
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: 1
     steps:

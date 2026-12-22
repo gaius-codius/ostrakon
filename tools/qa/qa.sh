@@ -39,15 +39,17 @@ EOF
   QT new-session -d -s $name -x 160 -y 40 -c "${QA_CWD:-$Q/cwd}" \
     "CLAUDE_CODE_PLUGIN_DIRS= OSTRAKON_DIR=$Q/$name OSTRAKON_CACHE=$Q/cache COLORTERM=truecolor claude --plugin-dir $P --debug-file $Q/debug-$name.log --settings $Q/settings-$name.json"
   # A folder Claude Code hasn't been trusted in asks first: say yes (qstopall lists those).
-  # Press the number of the "Yes" option: the highlighted default has been "No, exit" in some
-  # versions, so Enter alone quits.
+  # Press the number of the "Yes" option, or, in versions that number none (2.1.356), move to it and
+  # press Enter once it's highlighted: the default there is "No, exit", so Enter alone quits.
   local ready=
   for _ in $(seq 1 40); do
     local screen yes; screen=$(QT capture-pane -p -t $name 2>/dev/null) || break
     if grep -q "shift+tab" <<<"$screen"; then ready=1; break; fi
     if grep -qi "trust" <<<"$screen"; then
       yes=$(grep -oE '([0-9])\. Yes' <<<"$screen" | head -1 | cut -c1)
-      [ -n "$yes" ] && QT send-keys -t $name "$yes"
+      if [ -n "$yes" ]; then QT send-keys -t $name "$yes"
+      elif grep -qE '❯ *Yes' <<<"$screen"; then QT send-keys -t $name Enter
+      elif grep -qE '❯ *No' <<<"$screen"; then QT send-keys -t $name Down; fi
     fi
     sleep 1
   done
