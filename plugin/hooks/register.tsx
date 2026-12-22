@@ -1627,6 +1627,7 @@ const syncHost = ($: EngineInterface): SyncHost => ({
     const real = await $.process.run(['realpath', '-m', '--', path])
     return real.exitCode === 0 ? real.stdout.trim() : undefined
   },
+  run: argv => $.process.run(argv),
   after: (ms, fn) => void $.clock.after(ms, fn),
   setState: async (name, fn) => {
     await (name === 'hub' ? update($, syncState, fn) : update($, mirrorState, fn))

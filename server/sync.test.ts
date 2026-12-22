@@ -11,7 +11,7 @@ import { createStore } from '../plugin/src/store'
 import { createSyncCoordinator } from '../plugin/src/sync/coordinator'
 import { handler, openHub } from './hub'
 import { settingsOf } from './jot'
-import { EXIT, STALE_MS, createIO, fetchWithin, planOf, shownUrl, statusLines } from './sync'
+import { EXIT, STALE_MS, createIO, fetchWithin, planOf, run, shownUrl, statusLines } from './sync'
 import type { SyncReport } from './sync'
 
 const SYNC = join(import.meta.dir, 'sync.ts')
@@ -288,6 +288,7 @@ const session = async (m: ReturnType<typeof machine>) => {
       local: async () => io.view.notes,
       fetch: fetchWithin(60_000),
       realpath: async path => path,
+      run,
       after: (ms, fn) => void setTimeout(() => !isOver && fn(), ms),
       setState: async () => {},
       report: () => {},
@@ -326,7 +327,16 @@ describe('ostrakon sync beside a session', () => {
         ...mdIn(m.mirror).map(name => readFileSync(join(m.mirror, name), 'utf8')),
         ...(await hub.notes()).map(serializeNote),
       ]
-      await until('three copies, all the same', async () => (await copies()).length === 3 && new Set(await copies()).size === 1, 30_000)
+      const isShared = (raw: string) => parseNote(raw).id === shared.id
+      const settled = async () => (await copies()).filter(isShared)
+      await until('three copies, all the same', async () => (await settled()).length === 3 && new Set(await settled()).size === 1, 30_000)
+      // A text replaced while the hub's answer for it was still out may be kept beside it (#214):
+      // only the session's own, once each, and in step everywhere too.
+      const extras = async () => (await copies()).filter(raw => !isShared(raw))
+      await until('what was kept is everywhere', async () => (await extras()).length === 3 * new Set(await extras()).size, 30_000)
+      const kept = [...new Set(await extras())].map(raw => parseNote(raw).text)
+      expect(kept.filter(text => !/^session \d+$/.test(text))).toEqual([])
+      expect(new Set(kept).size).toBe(kept.length)
       expect(readdirSync(join(m.home, '.cache/ostrakon/locks')).filter(name => name.startsWith('01'))).toEqual([])
       s.end()
     },

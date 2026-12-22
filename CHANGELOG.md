@@ -30,6 +30,9 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Fixed
 
+- A note's text is no longer lost when a newer copy from another device replaces it before the hub's refusal of it is known here: while its answer is still out, after an edit on top of refused text, when the answer never came, or when the sync cache can't be read. The text is kept as a new note, as a refused edit already was.
+- Editing or deleting a note the hub refused in the mirror folder no longer leaves an extra note each time.
+- A mirror whose `Archive` folder is a link to the notes folder, or to the mirror itself, is refused with the reason; before, notes' files were moved out of the notes folder, or notes archived.
 - While the notes folder is missing, the record of notes the hub refused is no longer dropped.
 - A session in a container and one outside it no longer take each other's locks while they're in use, which could lose a change to a note or to the sync record. `ostrakon doctor` showed it as `lock … was no longer ours at release`. Restart open sessions to get the fix: one from before it still takes locks (SPEC §6.2).
 - Two sessions started with different time zones (`TZ`) no longer take each other's note locks. Each lock now also records its owner's start time in UTC (SPEC §6.2).

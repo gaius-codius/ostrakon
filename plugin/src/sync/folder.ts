@@ -36,11 +36,37 @@ const MASS_VANISH = 5
 // The mirror's folder for archived and deleted notes.
 export const ARCHIVE_FOLDER = 'Archive'
 
+// Which two of the mirror, its Archive folder and the notes folder are one folder: by their real
+// paths, or as the same folder under two (a mount, a file system that ignores case). One with nothing
+// at its path is no folder yet. Fails, saying nothing, when one that's there can't be entered or a
+// link leads nowhere. Some network folders number all their folders alike: where one can't be told
+// from its own parent, only the paths count.
+const SAME_FOLDER = `
+real() {
+  if [ -e "$1" ]; then (CDPATH= cd -P -- "$1" && pwd -P)
+  elif [ -L "$1" ]; then return 1
+  else printf 'none %s\n' "$1"; fi
+}
+same() {
+  [ "$1" = "$2" ] && return 0
+  [ -d "$1" ] && [ -d "$2" ] && [ "$1" -ef "$2" ] && ! [ "$1" -ef "$1/.." ]
+}
+mirror=$(real "$1") && archive=$(real "$2") && notes=$(real "$3") || exit 1
+same "$mirror" "$notes" && echo mirror
+same "$archive" "$notes" && echo archive
+same "$mirror" "$archive" && echo itself
+echo done`
+const SAME_SAID: Record<string, string> = {
+  mirror: 'mirror folder is the notes folder',
+  archive: `mirror's ${ARCHIVE_FOLDER} folder is the notes folder`,
+  itself: `mirror's ${ARCHIVE_FOLDER} folder is the mirror folder itself`,
+}
+
 export const isRetired = (note: Note) => note.deleted || note.status === 'archived'
 
 // `live` and `archive` are the stores over the mirror folder and its Archive folder; `notesFolder`
-// resolves the notes folder this mirrors, which the mirror must not be; `localNote` is a note as the
-// notes folder has it.
+// names the notes folder this mirrors, which neither may be; `localNote` is a note as the notes
+// folder has it; `run` runs a short command.
 export const folderAdapter = (
   live: MirrorStore,
   archive: MirrorStore,
@@ -48,6 +74,7 @@ export const folderAdapter = (
   archiveIO: () => Promise<MirrorIO>,
   notesFolder: () => Promise<string>,
   localNote: (id: string) => Promise<Note | undefined>,
+  run: (argv: string[]) => Promise<{ exitCode: number; stdout: string }>,
 ): SyncAdapter => {
   // id → fingerprint of each copy last handed to the core: a pull answers only what differs.
   let handed = new Map<string, string>()
@@ -56,9 +83,9 @@ export const folderAdapter = (
   let cursor = ''
   // Names this run of the mirror for the core. Putting notes back changes it, which makes the core
   // start over with a full pull and so send them again.
-  const run = Math.random().toString(36).slice(2, 10)
+  const runId = Math.random().toString(36).slice(2, 10)
   let restores = 0
-  const runOf = () => `${run}.${restores}`
+  const runOf = () => `${runId}.${restores}`
   const reported = new Set<string>()
 
   // The folder must be there. It's made the first time, when its parent exists (a vault, a Dropbox
@@ -67,7 +94,13 @@ export const folderAdapter = (
   // stay a problem to show rather than a new empty folder that every note would be written into.
   const ready = async (io: MirrorIO, aio: MirrorIO) => {
     const dir = live.root(io)
-    if (dir === (await notesFolder())) throw new SyncRefused('mirror folder is the notes folder')
+    // On every look, before a file is read: a link can be made at any time, and each store would
+    // take the other's files for its own.
+    const checked = await run(['sh', '-c', SAME_FOLDER, 'sh', dir, archive.root(aio), await notesFolder()]).catch(() => undefined)
+    const said = checked?.exitCode === 0 ? checked.stdout.trim().split('\n') : []
+    const same = said.map(word => SAME_SAID[word]).find(problem => problem !== undefined)
+    if (same !== undefined) throw new SyncRefused(same)
+    if (!said.includes('done')) throw new SyncRefused("couldn't check the mirror folder isn't the notes folder")
     // Seen notes in before (archived ones count), and missing or empty now.
     if (await archive.hasHistory(aio)) live.markUsed()
     await live.checkHere(io).catch(error => {
@@ -184,6 +217,7 @@ export const folderAdapter = (
 
   return {
     name: 'folder',
+    isFolder: true,
     pull: async (since, waitS) => {
       const [io, aio] = [await liveIO(), await archiveIO()]
       await look(io, aio)

@@ -913,11 +913,13 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   // lock and written only when it wins, as it came: it's that revision, so it keeps its stamp and
   // origin. A note whose file can't be read is left alone (not a failure: it never will be
   // written). Resolves how many were written, and the ids that couldn't be (to try again).
-  // `keep` names a local revision that exists nowhere else (one the hub refused): before a note
-  // from elsewhere replaces it, it is saved as a new open note, read under the same lock. The new
+  // `keep` says a local revision may exist nowhere else (the hub refused it, or never answered for
+  // it): when a note with another text replaces it, it is first saved as a new open note. Asked under
+  // the note's lock: a session about to send the revision says so, then waits for that lock (`free`)
+  // and looks again, so one of the two always sees the other. The new
   // note is the same on every machine and every try (keepAsNew), so it's kept once however many
   // sessions, machines or retries take the note in. Those new notes are in `kept`.
-  const absorb = (io: StoreIO, incoming: readonly Note[], keep?: (local: Note) => boolean) =>
+  const absorb = (io: StoreIO, incoming: readonly Note[], keep?: (local: Note, note: Note) => Promise<boolean>) =>
     serial(async () => {
       const failed: string[] = []
       // Notes whose file here won't parse: never written over, so not worth sending again.
@@ -947,7 +949,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
           const copies = await copiesOf(io, note.id)
           const base = mergeAll(copies.map(([, copy]) => copy)).get(note.id)
           if (base && winner(base, note) === base) return
-          if (base && !base.deleted && keep?.(base)) kept.push(await keepAsNew(io, base))
+          if (base && !base.deleted && base.text !== note.text && (await keep?.(base, note))) kept.push(await keepAsNew(io, base))
           const files = copies.map(([file]) => file)
           const target = files.includes(canonical) ? canonical : files[0]
           if (target === undefined && hooks.writeFirst) await hooks.writeFirst(io, note, lock)
@@ -962,6 +964,16 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
       await persist(io)
       return { written, failed, refused, kept }
     })
+
+  // Waits until nobody holds the lock of any of these notes they held when asked, freeing dead ones;
+  // resolves the ids still held.
+  const free = async (io: StoreIO, ids: readonly string[]) => {
+    const root = lockRoot(io)
+    const locks = new Set((await io.exists(root)) ? (await io.list(root)).map(entry => entry.name) : [])
+    const busy: string[] = []
+    for (const id of ids) if (locks.has(id)) await withLock(io, id, async () => {}).catch(() => busy.push(id))
+    return busy
+  }
 
   // A copy of a note's text as a new open note of its own (absorb's `keep`). Everything in it comes
   // from the revision it keeps (its id from the note's id and that revision), so a second keep of
@@ -979,7 +991,22 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   const exclusive = <T>(io: StoreIO, name: string, work: (isHeld: () => Promise<boolean>) => Promise<T>, busy: string) =>
     withLock(io, name, lock => work(() => owns(io, lock)), busy)
 
-  const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, markUsed, checkHere, stillHere, isAway: () => isAway, exclusive, root: rootOf }
+  const store = {
+    scan,
+    loadAll,
+    create,
+    change,
+    absorb,
+    isBroken,
+    hasHistory,
+    markUsed,
+    checkHere,
+    stillHere,
+    isAway: () => isAway,
+    exclusive,
+    free,
+    root: rootOf,
+  }
   // file → note, for each file read or written.
   const files: ReadonlyMap<string, Note> = parsed
   // Whether a file name is in use as far as this store has seen (a note, or a file that won't parse).
