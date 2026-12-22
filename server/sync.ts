@@ -7,12 +7,12 @@
 // restart, which `ostrakon doctor` says (--status).
 
 import { Database } from 'bun:sqlite'
-import { link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, readFile, readdir, readlink, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 
 import type { Note, NoteProblem, SyncState } from '../plugin/types'
-import { AWAY_HELP, FolderAway, PS_UTC_ENV, cacheDirOf, createStore, lstartOf, message, randomTag } from '../plugin/src/store'
+import { AWAY_HELP, FolderAway, PS_UTC_ENV, cacheDirOf, createStore, lstartOf, message, randomTag, spaceOf } from '../plugin/src/store'
 import type { StoreIO } from '../plugin/src/store'
 import { createSyncCoordinator, resolvePath } from '../plugin/src/sync/coordinator'
 import type { SyncHost, SyncName } from '../plugin/src/sync/coordinator'
@@ -147,6 +147,7 @@ export const createIO = (env: StoreIO['env'], warn: (text: string) => void, publ
       if (local === undefined || utc === undefined || local.isRunning !== utc.isRunning) return undefined
       return local.isRunning && utc.isRunning ? { ...local, utc: utc.started } : local
     },
+    processSpace: async () => spaceOf(await readlink('/proc/self/ns/pid').catch(() => undefined), await exists('/proc/version')),
     warn,
     now: async () => Date.now(),
     sleep: ms => Bun.sleep(ms),

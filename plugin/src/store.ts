@@ -54,6 +54,9 @@ export type StoreIO = {
   // or undefined when it couldn't be told. Only a confirmed exit ever frees a lock.
   processId: () => Promise<number | undefined>
   processState: (pid: number) => Promise<ProcessState | undefined>
+  // The process namespace this session's process ids mean anything in (`spaceOf`): a container has
+  // its own. Undefined when it can't be told.
+  processSpace: () => Promise<string | undefined>
   // A note for the debug log: something went wrong that nothing could act on.
   warn: (text: string) => void
   now: () => Promise<number>
@@ -80,6 +83,11 @@ export const lstartOf = (exitCode: number, stdout: string, stderr: string) => {
   if (exitCode === 1 && started === '' && stderr.trim() === '') return { isRunning: false as const }
   return undefined
 }
+
+// A process namespace's name, from what /proc/self/ns/pid links to (`pid:[4026531836]`); a system
+// with no /proc has none, and all its processes see each other: `-`. Undefined when it can't be told.
+export const NO_SPACE = '-'
+export const spaceOf = (link: string | undefined, hasProc: boolean) => /^pid:\[(\d+)\]$/.exec(link?.trim() ?? '')?.[1] ?? (hasProc ? undefined : NO_SPACE)
 
 export class StorageError extends Error {}
 
@@ -115,11 +123,21 @@ const FULL_RESCAN_EVERY = 30
 // A lock directory with no owner file is left by a crash between creating it and naming the owner
 // (microseconds); after this long nobody can still be about to write that file.
 const OWNERLESS_LOCK_MS = 60_000
-// The second owner file's format (`owner.v2`): this line, then `<token> <pid> <utc start>`. Older
+// A lock from another process namespace (a container, or the machine outside this one) can't be
+// judged by its process id: `ps` here says a live owner is gone. It's freed only once it's older
+// than this, long past any change to a note, and has then been seen held by the same owner on this
+// many more tries: after a suspend it's old at once, but its owner carries on as this process does.
+const FOREIGN_LOCK_MS = 60_000
+const FOREIGN_LOCK_POLLS = 40
+// What `owner.v2` says for a namespace that couldn't be told: never the same as anyone's.
+const UNKNOWN_SPACE = '?'
+// The second owner file's format (`owner.v2`): this line, then `<token> <pid> <utc start> <process
+// namespace>`; format 2, still read, had no namespace. Older
 // versions read only `owner`, in their own time zone; this one reads `owner.v2` first, so two
 // processes in different time zones agree about a live owner (#210). A lock whose `owner.v2` names
 // another version is taken as live: never cleared on a guess.
-const LOCK_FORMAT = 'ostrakon-lock 2'
+const LOCK_FORMAT = 'ostrakon-lock 3'
+const LOCK_FORMAT_NO_SPACE = 'ostrakon-lock 2'
 const LOCK_ATTEMPTS = 120
 const LOCK_WAIT_MS = 25
 
@@ -198,6 +216,9 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   let root = ''
   let host = ''
   let pid: number | undefined | null = null
+  let space: string | undefined
+  // Lock path → its owner in another process namespace, and the tries that saw it once it was old.
+  const foreign = new Map<string, { token: string; polls: number; round: object }>()
   let polls = 0
   const seen = new Map<string, { mtimeMs: number; size: number }>() // file → listing entry last read
   const parsed = new Map<string, Note>() // file → its note, as read or written
@@ -248,6 +269,12 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   const processId = async (io: StoreIO) => {
     if (pid === null) pid = await io.processId().catch(() => undefined)
     return pid
+  }
+
+  // Asked again until it's told: a process never changes its namespace.
+  const spaceHere = async (io: StoreIO) => {
+    space ??= await io.processSpace().catch(() => undefined)
+    return space
   }
 
   // The memory file names its folder, so two folders whose names hash alike never share one.
@@ -474,11 +501,12 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     if (text === undefined) return (await io.exists(file).catch(() => true)) ? ('other' as const) : undefined
     if (!text.endsWith('\n')) return undefined
     const [format = '', line = '', ...more] = text.split('\n')
-    if (format !== LOCK_FORMAT) return /^ostrakon-lock \d+$/.test(format) ? ('other' as const) : undefined
-    const [token = '', processText = '', utc = '', ...rest] = line.split(' ')
+    const hasSpace = format === LOCK_FORMAT
+    if (!hasSpace && format !== LOCK_FORMAT_NO_SPACE) return /^ostrakon-lock \d+$/.test(format) ? ('other' as const) : undefined
+    const [token = '', processText = '', utc = '', ...tail] = line.split(' ')
     const pid = Number(processText)
-    const isWhole = more.length === 1 && more[0] === '' && rest.length === 0
-    return isWhole && token !== '' && pid > 0 && utc !== '' ? { token, pid, utc } : undefined
+    const isWhole = more.length === 1 && more[0] === '' && tail.length === (hasSpace ? 1 : 0) && tail[0] !== ''
+    return isWhole && token !== '' && pid > 0 && utc !== '' ? { token, pid, utc, space: tail[0] } : undefined
   }
 
   const owns = async (io: StoreIO, lock: Lock) => (await ownerOf(io, lock.path))?.token === lock.token
@@ -489,9 +517,24 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     return made && (await io.now()) - made.mtimeMs > OWNERLESS_LOCK_MS ? `ownerless${Math.floor(made.mtimeMs)}` : undefined
   }
 
+  // A lock held from another process namespace: abandoned once it's old and has been seen so on
+  // enough tries since (`round` is one try, however often it looks). Counted across the changes this
+  // session makes, so a chain of dead guards is worked through over a few of them.
+  const foreignAs = async (io: StoreIO, path: string, token: string, round: object) => {
+    const made = await io.stat(path).catch(() => undefined)
+    if (!made || (await io.now()) - made.mtimeMs <= FOREIGN_LOCK_MS) {
+      foreign.delete(path)
+      return undefined
+    }
+    const last = foreign.get(path)
+    const polls = last?.token !== token ? 1 : last.round === round ? last.polls : last.polls + 1
+    foreign.set(path, { token, polls, round })
+    return polls > FOREIGN_LOCK_POLLS ? token : undefined
+  }
+
   // Names the abandoned instance of a lock (its dead owner's token, or the creation time of an old
   // ownerless one), or undefined when it may still be in use or that can't be told.
-  const abandonedAs = async (io: StoreIO, path: string) => {
+  const abandonedAs = async (io: StoreIO, path: string, round: object) => {
     const v2 = await ownerV2Of(io, path)
     if (v2 === 'other') {
       // Another version's lock, or one this can't read: no start time to judge by, so it's freed
@@ -503,6 +546,9 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
       const state = await io.processState(owner.pid).catch(() => undefined)
       return state?.isRunning === false ? owner.token : undefined
     }
+    // Before anything is asked of `ps`: its answers here are about other processes. A lock with no
+    // namespace (format 2, or `owner` alone) is judged as the version that wrote it does.
+    if (v2?.space !== undefined && v2.space !== (await spaceHere(io))) return foreignAs(io, path, v2.token, round)
     if (v2 !== undefined) {
       // Two files that name different owners aren't one owner's lock: never cleared on a start
       // that differs, only once both processes are confirmed gone.
@@ -571,15 +617,16 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   // (`<lock>.recovering-<instance>`) whatever the depth.
   const recover = async (io: StoreIO, lockPath: string, self: { token: string; owner: Owner }) => {
     const visited = new Set<string>()
+    const round = {}
     let path = lockPath
     while (!visited.has(path)) {
       visited.add(path)
-      const instance = await abandonedAs(io, path)
+      const instance = await abandonedAs(io, path, round)
       if (instance === undefined) return
       const guard = `${lockPath}.recovering-${instance}`
       if (await take(io, guard, self.owner)) {
         try {
-          if ((await abandonedAs(io, path)) === instance) await clearLock(io, path, 'abandoned')
+          if ((await abandonedAs(io, path, round)) === instance && (await clearLock(io, path, 'abandoned'))) foreign.delete(path)
         } finally {
           await giveBack(io, { path: guard, token: self.token })
         }
@@ -602,7 +649,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     const token = randomTag()
     const owner: Owner = {
       v1: `${token} ${self} ${state.started}\n`,
-      v2: state.utc === undefined ? undefined : `${LOCK_FORMAT}\n${token} ${self} ${state.utc}\n`,
+      v2: state.utc === undefined ? undefined : `${LOCK_FORMAT}\n${token} ${self} ${state.utc} ${(await spaceHere(io)) ?? UNKNOWN_SPACE}\n`,
     }
     for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
       if (await take(io, path, owner)) return { path, token }

@@ -11,6 +11,8 @@ export class MemDir {
   dirs = new Map<string, number>() // lock directories → creation time
   // running process ids → start time, or both its forms (as this process's zone prints it, and in UTC)
   running = new Map<number, string | { started: string; utc: string }>([[4242, 'boot']])
+  // process namespace → its own `running`; a namespace not here shares the one above
+  spaces = new Map<string, MemDir['running']>()
   unknowable = new Set<number>() // pids whose state can't be looked up
   warnings: string[] = []
   writeGate: Promise<void> | undefined // fs.write waits for it: a slow disk
@@ -54,7 +56,7 @@ export class MemDir {
 
 export type MemIO = StoreIO & { view: Record<string, Note>; problems: NoteProblem[]; publishes: number }
 
-export const memIO = (dir: MemDir, options: { root?: string; host?: string; pid?: number } = {}): MemIO => {
+export const memIO = (dir: MemDir, options: { root?: string; host?: string; pid?: number; space?: string } = {}): MemIO => {
   const io: MemIO = {
     view: {},
     problems: [],
@@ -123,10 +125,11 @@ export const memIO = (dir: MemDir, options: { root?: string; host?: string; pid?
     processId: async () => options.pid ?? 4242,
     processState: async pid => {
       if (dir.unknowable.has(pid)) return undefined
-      const started = dir.running.get(pid)
+      const started = (dir.spaces.get(options.space ?? '') ?? dir.running).get(pid)
       if (started === undefined) return { isRunning: false }
       return typeof started === 'string' ? { isRunning: true, started } : { isRunning: true, ...started }
     },
+    processSpace: async () => options.space ?? '-',
     warn: text => {
       dir.warnings.push(text)
     },

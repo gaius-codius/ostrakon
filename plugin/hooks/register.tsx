@@ -49,7 +49,7 @@ import {
 import type { HarvestMode } from '../src/harvest'
 import { basename, folderKey, folderNotes, normalizeRemote } from '../src/project'
 import { freshReport, withProblem } from '../src/report'
-import { PS_UTC_ENV, StorageError, cacheDirOf, createStore, lstartOf } from '../src/store'
+import { PS_UTC_ENV, StorageError, cacheDirOf, createStore, lstartOf, spaceOf } from '../src/store'
 import type { NewNote, StoreIO } from '../src/store'
 import { createSyncCoordinator } from '../src/sync/coordinator'
 import type { SyncCoordinator, SyncHost } from '../src/sync/coordinator'
@@ -259,6 +259,11 @@ const storeIO = async ($: EngineInterface): Promise<StoreIO> => ({
     const utc = lstartOf(inUtc.exitCode, inUtc.stdout, inUtc.stderr)
     if (local === undefined || utc === undefined || local.isRunning !== utc.isRunning) return undefined
     return local.isRunning && utc.isRunning ? { ...local, utc: utc.started } : local
+  },
+  // A child's is this process's own.
+  processSpace: async () => {
+    const link = await $.process.run(['readlink', '/proc/self/ns/pid'])
+    return spaceOf(link.exitCode === 0 ? link.stdout : undefined, await $.fs.exists('/proc/version'))
   },
   warn: text => noteProblem($, 'storage', text),
   now: () => $.clock.now(),
