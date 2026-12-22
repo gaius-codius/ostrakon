@@ -145,3 +145,13 @@ export const memIO = (dir: MemDir, options: { root?: string; host?: string; pid?
   }
   return io
 }
+
+// The mirror's check that its folders are three (src/sync/folder.ts), by name: `links` maps a path
+// to the folder it leads to.
+export const sameFolderRun =
+  (links: Record<string, string> = {}) =>
+  async (argv: string[]) => {
+    const [mirror, archive, notes] = argv.slice(-3).map(path => links[path] ?? path)
+    const said = [mirror === notes ? 'mirror' : '', archive === notes ? 'archive' : '', mirror === archive ? 'itself' : '', 'done']
+    return { exitCode: 0, stdout: `${said.filter(word => word !== '').join('\n')}\n` }
+  }

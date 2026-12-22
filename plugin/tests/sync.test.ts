@@ -96,10 +96,14 @@ const machine = (host: string, dir = new MemDir(), cache: Cache = {}): Machine =
       await store.scan(io)
       return io.view
     },
-    absorb: async incoming => {
+    absorb: async (incoming, isNext) => {
       // Optional, so these tests run (and fail on what they check) against a core without them.
       await Promise.all(keepers.map(keeper => keeper.ready?.(sync)))
-      return store.absorb(io, incoming, local => keepers.some(keeper => keeper.holds?.(local) ?? false))
+      return store.absorb(io, incoming, async (local, note) => {
+        if (isNext?.(local, note)) return false
+        for (const keeper of keepers) if (await keeper.mayLose?.(sync, local)) return true
+        return false
+      })
     },
     load: async () => cache.text,
     save: async text => {
@@ -931,7 +935,7 @@ describe('a refused edit replaced by a newer copy (#190)', () => {
       const other = machine(host)
       await other.store.loadAll(other.io)
       await other.store.absorb(other.io, [refused])
-      const { kept } = await other.store.absorb(other.io, [phone], () => true)
+      const { kept } = await other.store.absorb(other.io, [phone], async () => true)
       return kept
     }
     const [laptop, desk] = [await keptOn('laptop'), await keptOn('desk')]
@@ -1155,5 +1159,324 @@ describe('two sessions saving the sync cache at once (#206)', () => {
     const fresh = await synced(hub, 'office', dir, cache)
     expect(hub.sent).toEqual([long.id, long.id])
     expect(last(fresh.m)?.queued).toBe(1)
+  })
+})
+
+describe('text the hub may not hold is kept when a newer copy replaces it (#214)', () => {
+  const LONG = 'grown far too long here'
+  const extras = (m: Machine, id: string) =>
+    Object.values(m.io.view)
+      .filter(note => note.id !== id)
+      .map(note => note.text)
+
+  // A note in step everywhere, on one machine with two sessions (their own syncs, one folder, one cache).
+  const twoSessions = async () => {
+    const [dir, cache, hub] = [new MemDir(), {} as Cache, new FakeHub()]
+    const a = await synced(hub, 'office', dir, cache)
+    const made = await a.m.store.create(a.m.io, { text: 'short', by: 'you', project: CC })
+    await a.sync.push(a.m.sync)
+    const b = await synced(hub, 'office', dir, cache)
+    hub.maxText = 10
+    const edit = async (session: typeof a, text: string) => {
+      dir.tick()
+      return session.m.store.change(session.m.io, made.id, note => ({ ...note, text }))
+    }
+    // The other session reads the folder, as its poll does.
+    const both = async () => {
+      await a.m.store.scan(a.m.io)
+      await b.m.store.scan(b.m.io)
+    }
+    return { dir, cache, hub, a, b, made, edit, both, phone: (text: string) => phoneEdit(hub, made.id, text, dir.clock + 60_000) }
+  }
+
+  test('another session takes the newer copy in while the push is out: kept once', async () => {
+    const { hub, a, b, made, edit, both, phone } = await twoSessions()
+    await edit(a, LONG)
+    let answer = () => {}
+    hub.hold = new Promise(resolve => (answer = resolve))
+    const pushing = a.sync.push(a.m.sync)
+    await settle()
+    expect(hub.sent.filter(id => id === made.id)).toHaveLength(2)
+    phone('fixed')
+    await b.sync.pull(b.m.sync)
+    expect(b.m.io.view[made.id]?.text).toBe('fixed')
+    expect(extras(b.m, made.id)).toEqual([LONG])
+    answer()
+    await pushing
+    await a.sync.pull(a.m.sync)
+    await both()
+    expect(extras(a.m, made.id)).toEqual([LONG])
+  })
+
+  test('a push said while another session is writing the newer copy: one of the two sees the other', async () => {
+    const { hub, a, b, made, edit, both, phone } = await twoSessions()
+    await edit(a, LONG)
+    phone('fixed')
+    const { move } = b.m.io
+    let pushing: Promise<void> | undefined
+    // The other session has asked, and is about to write, when this one says it sends, and sends.
+    b.m.io.move = async (from, to) => {
+      if (to.endsWith(`/${made.id}.md`) && !pushing) {
+        pushing = a.sync.push(a.m.sync)
+        await settle()
+        expect(hub.sent.filter(id => id === made.id)).toHaveLength(2)
+      }
+      return move(from, to)
+    }
+    await b.sync.pull(b.m.sync)
+    await pushing
+    await both()
+    expect(b.m.io.view[made.id]?.text).toBe('fixed')
+    expect(extras(b.m, made.id)).toEqual([LONG])
+  })
+
+  test('a note another session replaced just before it is said to be sent does not go', async () => {
+    const { hub, a, b, made, edit, both, phone } = await twoSessions()
+    await edit(a, LONG)
+    const { exclusive } = a.m.sync
+    let isFirst = true
+    // The other session's turn with the cache comes first, and its copy is in before this one's.
+    a.m.sync.exclusive = async work => {
+      if (isFirst) {
+        isFirst = false
+        phone('fixed')
+        await b.sync.pull(b.m.sync)
+      }
+      return exclusive(work)
+    }
+    await a.sync.push(a.m.sync)
+    await both()
+    expect(hub.sent.filter(id => id === made.id)).toHaveLength(1)
+    expect(extras(a.m, made.id)).toEqual([])
+  })
+
+  test('refused, then edited again and not yet sent: the later text is kept', async () => {
+    const { a, b, made, edit, phone } = await twoSessions()
+    await edit(a, LONG)
+    await a.sync.push(a.m.sync)
+    await b.m.store.scan(b.m.io)
+    await edit(b, `${LONG}, and longer`)
+    phone('fixed')
+    await a.m.store.scan(a.m.io)
+    await a.sync.pull(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('fixed')
+    expect(extras(a.m, made.id)).toEqual([`${LONG}, and longer`])
+  })
+
+  test('a session that saw an older refusal keeps the text another saw refused since', async () => {
+    const { a, b, made, edit, phone } = await twoSessions()
+    await edit(b, LONG)
+    await b.sync.push(b.m.sync)
+    await a.m.store.scan(a.m.io)
+    await edit(a, `${LONG}, twice`)
+    await a.sync.push(a.m.sync)
+    phone('fixed')
+    // Not yet polled: this session still shows the older text.
+    expect(b.m.io.view[made.id]?.text).toBe(LONG)
+    await b.sync.pull(b.m.sync)
+    expect(extras(b.m, made.id)).toEqual([`${LONG}, twice`])
+  })
+
+  test('sent and never answered: the next session keeps it', async () => {
+    const { dir, cache, hub, a, made, edit, phone } = await twoSessions()
+    await edit(a, LONG)
+    hub.hold = Promise.reject(new Error('socket hang up'))
+    await a.sync.push(a.m.sync)
+    hub.hold = undefined
+    phone('fixed')
+    const next = await synced(hub, 'office', dir, cache)
+    expect(next.m.io.view[made.id]?.text).toBe('fixed')
+    expect(extras(next.m, made.id)).toEqual([LONG])
+  })
+
+  test('refused by a hub that restarted before it answered: kept', async () => {
+    const { hub, a, made, edit, phone } = await twoSessions()
+    await edit(a, LONG)
+    // The answer names another run than the one last pulled from.
+    hub.restart(false)
+    await a.sync.push(a.m.sync)
+    phone('fixed')
+    await a.sync.pull(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('fixed')
+    expect(extras(a.m, made.id)).toEqual([LONG])
+  })
+
+  // The cache's own trouble, met by a session that starts after the refusal.
+  const afterRefusal = async (spoil: (cache: Cache) => void, isUnreadable = false) => {
+    const { dir, cache, hub, a, made, edit, phone } = await twoSessions()
+    await edit(a, LONG)
+    await a.sync.push(a.m.sync)
+    spoil(cache)
+    phone('fixed')
+    const m = machine('office', dir, cache)
+    if (isUnreadable) m.sync.load = async () => Promise.reject(new Error('EIO'))
+    await m.store.loadAll(m.io)
+    const sync = createSync(hub.adapter())
+    m.keepers.push(sync)
+    await sync.pull(m.sync)
+    expect(m.io.view[made.id]?.text).toBe('fixed')
+    return extras(m, made.id)
+  }
+
+  const setTo = (text: string | undefined) => (cache: Cache) => {
+    cache.text = text
+  }
+
+  test("a cache that can't be read, or is damaged, may have said anything: the text is kept, and the newer copy taken in", async () => {
+    expect(await afterRefusal(() => {}, true)).toEqual([LONG])
+    expect(await afterRefusal(setTo('{"hub":"run'))).toEqual([LONG])
+    expect(await afterRefusal(setTo(''))).toEqual([LONG])
+    // Whole, but for the refusal's own entry.
+    const unclear = (cache: Cache) => {
+      const saved = JSON.parse(cache.text ?? '{}') as { refused: Record<string, { reason: unknown }> }
+      for (const refusal of Object.values(saved.refused)) refusal.reason = 7
+      cache.text = JSON.stringify({ ...saved, sent: {} })
+    }
+    expect(await afterRefusal(unclear)).toEqual([LONG])
+  })
+
+  test('a cache that was deleted says nothing was refused', async () => {
+    expect(await afterRefusal(setTo(undefined))).toEqual([])
+  })
+
+  test('a damaged cache another session replaces still says which notes the hub may not hold', async () => {
+    const { dir, cache, hub, a, made, edit, phone } = await twoSessions()
+    await edit(a, LONG)
+    await a.sync.push(a.m.sync)
+    cache.text = '{'
+    // A session that knows of no refusal saves over it.
+    const c = await synced(hub, 'office', dir, cache)
+    expect(JSON.parse(cache.text ?? '')).toMatchObject({ hub: hub.id })
+    phone('fixed')
+    const d = await synced(hub, 'office', dir, cache)
+    expect(extras(d.m, made.id)).toEqual([LONG])
+    expect(c.m.io.view[made.id]?.text).toBe(LONG)
+  })
+
+  test('text never sent, or that the hub took or judged older, is replaced with nothing kept', async () => {
+    const { hub, a, b, made, edit, both, phone } = await twoSessions()
+    // Never sent.
+    await edit(a, 'mine')
+    phone('fixed')
+    await a.sync.pull(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('fixed')
+    // Sent, and answered with a newer copy.
+    a.m.dir.clock += 120_000
+    await both()
+    await edit(a, 'mine two')
+    phone('fixed 2')
+    await a.sync.push(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('fixed 2')
+    // Taken, then replaced, by a session that didn't send it.
+    a.m.dir.clock += 120_000
+    await both()
+    await edit(a, 'mine 3')
+    await a.sync.push(a.m.sync)
+    expect(hub.notes.get(made.id)?.note.text).toBe('mine 3')
+    phone('fixed 3')
+    await b.sync.pull(b.m.sync)
+    await both()
+    expect(b.m.io.view[made.id]?.text).toBe('fixed 3')
+    expect(extras(b.m, made.id)).toEqual([])
+  })
+
+  test('edits made while the hub is known to be away are not sent, so they count as never sent', async () => {
+    const { hub, a, made, edit, phone } = await twoSessions()
+    hub.down = true
+    await expect(a.sync.pull(a.m.sync)).rejects.toThrow()
+    await edit(a, 'mine')
+    await a.sync.push(a.m.sync)
+    hub.down = false
+    phone('fixed')
+    await a.sync.pull(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('fixed')
+    expect(extras(a.m, made.id)).toEqual([])
+    // Back again: what waits goes with the pull that found the hub.
+    hub.down = true
+    await expect(a.sync.pull(a.m.sync)).rejects.toThrow()
+    a.m.dir.clock += 120_000
+    await edit(a, 'mine two')
+    await a.sync.push(a.m.sync)
+    hub.down = false
+    await a.sync.pull(a.m.sync)
+    expect(hub.notes.get(made.id)?.note.text).toBe('mine two')
+  })
+
+  test('a newer copy with the same text (an archive) makes no extra note', async () => {
+    const { hub, a, made, edit } = await twoSessions()
+    const long = await edit(a, LONG)
+    await a.sync.push(a.m.sync)
+    hub.notes.set(made.id, { note: { ...long, status: 'archived', updated: new Date(a.m.dir.clock + 60_000).toISOString() }, seq: ++hub.seq })
+    await a.sync.pull(a.m.sync)
+    expect(a.m.io.view[made.id]?.status).toBe('archived')
+    expect(extras(a.m, made.id)).toEqual([])
+  })
+
+  test("what is over leaves the shared cache: a note's later copies are never kept for it", async () => {
+    const { cache, hub, a, b, made, edit, both, phone } = await twoSessions()
+    await edit(a, LONG)
+    await a.sync.push(a.m.sync)
+    phone('fixed')
+    await a.sync.pull(a.m.sync)
+    await b.m.store.scan(b.m.io)
+    a.m.dir.clock += 120_000
+    phone('fixed 2')
+    await b.sync.pull(b.m.sync)
+    await a.sync.pull(a.m.sync)
+    await both()
+    expect(extras(b.m, made.id)).toEqual([LONG])
+    expect(Object.keys((JSON.parse(cache.text ?? '{}') as { sent: object }).sent)).not.toContain(made.id)
+    expect(hub.notes.get(made.id)?.note.text).toBe('fixed 2')
+  })
+
+  test("a session that couldn't save what it sent still keeps it", async () => {
+    const { hub, a, made, edit, phone } = await twoSessions()
+    a.m.sync.save = async () => Promise.reject(new Error('ENOSPC'))
+    await edit(a, LONG)
+    hub.hold = Promise.reject(new Error('socket hang up'))
+    await a.sync.push(a.m.sync)
+    hub.hold = undefined
+    phone('fixed')
+    await a.sync.pull(a.m.sync)
+    expect(extras(a.m, made.id)).toEqual([LONG])
+  })
+
+  test("with a cache that can't be read, text the hub was seen to hold is still replaced with nothing kept", async () => {
+    const { a, made, edit, phone } = await twoSessions()
+    await edit(a, 'mine')
+    await a.sync.push(a.m.sync)
+    a.m.sync.load = async () => Promise.reject(new Error('EIO'))
+    phone('fixed')
+    await a.sync.pull(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('fixed')
+    expect(extras(a.m, made.id)).toEqual([])
+  })
+
+  test("a session that hasn't pulled a copy another took in doesn't keep it when a newer one comes", async () => {
+    const { a, b, made, edit, both, phone } = await twoSessions()
+    await edit(a, LONG)
+    await a.sync.push(a.m.sync)
+    phone('fixed')
+    await b.sync.pull(b.m.sync)
+    await both()
+    a.m.dir.clock += 120_000
+    phone('fixed 2')
+    await a.sync.pull(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('fixed 2')
+    expect(extras(a.m, made.id)).toEqual([LONG])
+  })
+
+  test("the hub's newer answer, written only on a later try, still makes no extra note", async () => {
+    const { a, made, edit, phone } = await twoSessions()
+    await edit(a, 'mine')
+    phone('fixed')
+    const { move } = a.m.io
+    a.m.io.move = async (from, to) => (to.endsWith(`/${made.id}.md`) ? { exitCode: 1, stderr: 'read-only' } : move(from, to))
+    await a.sync.push(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('mine')
+    a.m.io.move = move
+    await a.sync.pull(a.m.sync)
+    expect(a.m.io.view[made.id]?.text).toBe('fixed')
+    expect(extras(a.m, made.id)).toEqual([])
   })
 })

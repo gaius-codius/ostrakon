@@ -8,7 +8,7 @@ import { createStore } from '../src/store'
 import { PUSH_DEBOUNCE_MS, createSyncCoordinator, resolvePath } from '../src/sync/coordinator'
 import type { SyncHost, SyncName, SyncOptions } from '../src/sync/coordinator'
 import type { Fetch } from '../src/sync/hub'
-import { MemDir, memIO } from './memdir'
+import { MemDir, memIO, sameFolderRun } from './memdir'
 import type { MemIO } from './memdir'
 
 const CC = { key: 'github.com/example/cc', name: 'cc', path: '/home/user/work/cc' }
@@ -46,6 +46,7 @@ const session = (io: MemIO, options: Partial<SyncOptions>, fetch: Fetch, real: R
     local: async () => io.view,
     fetch,
     realpath: async path => real[path],
+    run: sameFolderRun(real),
     after: (ms, fn) => void timers.push({ ms, fn }),
     setState: async (name, fn) => {
       states[name] = fn(states[name])
@@ -380,4 +381,60 @@ test('a session that lost its turn while saving the sync cache leaves it alone, 
       .map(name => dir.get(`${CACHE}/${name}`))
       .join(),
   ).toContain(note.id)
+})
+
+test('a refused note edited, then deleted, in the mirror makes no extra note; the phone’s later copy keeps the last text (#214)', async () => {
+  const dir = new MemDir()
+  dir.put('/mnt/.keep', '')
+  const io = memIO(dir)
+  const held = new Map<string, Note>()
+  let seq = 0
+  const fetch: Fetch = async (_url, init) => {
+    if (init.method !== 'POST') return { status: 200, ok: true, text: JSON.stringify({ notes: [...held.values()], cursor: String(seq), hub: 'h1' }) }
+    const sent = (JSON.parse(init.body ?? '{}') as { notes: Note[] }).notes
+    const long = sent.filter(note => note.text.length > 10)
+    const taken = sent.filter(note => !long.includes(note))
+    for (const note of taken) held.set(note.id, note)
+    return { status: 200, ok: true, text: JSON.stringify({ notes: taken, hub: 'h1', rejected: long.map(({ id }) => ({ id, reason: 'too long' })) }) }
+  }
+  const s = session(io, { hubUrl: 'http://hub', hubToken: 't', mirrorDir: '/mnt/vault' }, fetch)
+  await s.store.loadAll(io)
+  const other = await s.store.create(io, { text: 'other', by: 'you', project: CC })
+  const note = await s.store.create(io, { text: 'far too long for it', by: 'you', project: CC })
+  await s.sync.start()
+  await s.tick()
+  const file = () => dir.names('/mnt/vault').find(name => !name.includes('/') && dir.get(`/mnt/vault/${name}`)?.includes(note.id)) ?? ''
+  const round = async () => {
+    dir.clock += 10_000
+    // As a session does after each change it publishes.
+    s.sync.schedulePush()
+    await s.tick(40)
+    await s.store.scan(io)
+    s.sync.schedulePush()
+    await s.tick(40)
+  }
+  for (const text of ['far too long, edited', 'far too long, edited twice']) {
+    const path = `/mnt/vault/${file()}`
+    const now = dir.get(path) ?? ''
+    dir.clock += 10_000
+    dir.put(path, now.replace(/far too long.*/, text))
+    await round()
+    expect(io.view[note.id]?.text.trim()).toBe(text)
+  }
+  expect(Object.keys(io.view).sort()).toEqual([other.id, note.id].sort())
+  // The phone's copy of what the hub last held.
+  dir.clock += 10_000
+  held.set(note.id, { ...note, text: 'phone', updated: new Date(dir.clock).toISOString(), origin: 'iphone' })
+  seq += 1
+  await round()
+  expect(io.view[note.id]?.text).toBe('phone')
+  const kept = Object.values(io.view).filter(({ id }) => id !== note.id && id !== other.id)
+  expect(kept.map(({ text }) => text.trim())).toEqual(['far too long, edited twice'])
+  // Deleting the kept note (refused too) in the mirror archives it, and brings nothing back.
+  const gone = dir.names('/mnt/vault').find(name => !name.includes('/') && dir.get(`/mnt/vault/${name}`)?.includes(kept[0]?.id ?? '?')) ?? ''
+  expect(gone).not.toBe('')
+  dir.files.delete(`/mnt/vault/${gone}`)
+  for (let i = 0; i < 3; i++) await round()
+  expect(io.view[kept[0]?.id ?? '']?.status).toBe('archived')
+  expect(Object.keys(io.view)).toHaveLength(3)
 })

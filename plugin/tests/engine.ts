@@ -49,7 +49,8 @@ export const engineOver = (on: On, dir: MemDir) => {
         await io.remove(last)
         return ran(0)
       case 'sh':
-        return ran(0, '4242\n')
+        // The mirror's check that its folders are three, or this process's own id.
+        return args[1]?.includes(' -ef ') ? ran(0, 'done\n') : ran(0, '4242\n')
       case 'readlink':
         return last === '/proc/self/ns/pid' ? ran(0, 'pid:[4026531836]\n') : ran(1)
       case 'uname':

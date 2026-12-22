@@ -30,6 +30,8 @@ export type SyncHost = {
   fetch: Fetch
   // `realpath -m` of a path, or undefined when it can't say.
   realpath: (path: string) => Promise<string | undefined>
+  // Runs a short command.
+  run: (argv: string[]) => Promise<{ exitCode: number; stdout: string }>
   // Runs `fn` after `ms`; a timer that stops (the module reloaded) ends the loops.
   after: (ms: number, fn: () => void) => void
   // Each sync's status (the mod's footer).
@@ -109,6 +111,7 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
     }
     return {
       name: adapter.name,
+      ...(adapter.isFolder ? { isFolder: true } : {}),
       pull: (cursor, waitS) => said(() => adapter.pull(cursor, waitS)),
       push: notes => said(() => adapter.push(notes)),
     }
@@ -120,11 +123,15 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
       await store().scan(await host.storeIO())
       return local()
     },
-    // A local revision any sync holds refused is kept as a new note before a newer copy replaces it,
-    // whichever sync brought that copy, and whichever session saw the refusal (#190).
-    absorb: async incoming => {
+    // A local revision the hub may not hold is kept as a new note when a newer copy replaces it,
+    // whichever sync brought that copy, and whichever session sent it (#190, #214).
+    absorb: async (incoming, isNext) => {
       await Promise.all(syncs.map(other => other.sync.ready(syncIO(other))))
-      return store().absorb(await host.storeIO(), incoming, local => syncs.some(other => other.sync.holds(local)))
+      return store().absorb(await host.storeIO(), incoming, async (local, note) => {
+        if (isNext(local, note)) return false
+        for (const other of syncs) if (await other.sync.mayLose(syncIO(other), local)) return true
+        return false
+      })
     },
     load: async () => {
       const io = await host.storeIO()
@@ -207,8 +214,9 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
         mirror.archive,
         () => mirrorIO('live'),
         () => mirrorIO('archive'),
-        async () => resolvePath(`${store().root(await host.storeIO())}/notes`, home, host.realpath),
+        async () => `${store().root(await host.storeIO())}/notes`,
         async id => (await local())[id],
+        host.run,
       )
       syncs.push({ name: 'mirror', target: mirrorDir, sync: createSync(whileHere('mirror', adapter)) })
     }

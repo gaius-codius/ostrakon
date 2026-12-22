@@ -61,7 +61,7 @@ const printOf = (plan: Plan) => new Bun.CryptoHasher('sha256').update(JSON.strin
 
 // ---- this process's calls, as the store wants them ----
 
-const run = async (argv: string[], env: Record<string, string> = {}) => {
+export const run = async (argv: string[], env: Record<string, string> = {}) => {
   const child = Bun.spawn(argv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 10_000, env: { ...process.env, ...env } })
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   return { exitCode, stdout, stderr }
@@ -349,6 +349,7 @@ const sync = async (home: string, env: Env): Promise<number> => {
     local: async () => io.view.notes,
     fetch: fetchWithin(HUB_TIMEOUT_MS),
     realpath,
+    run,
     after: (ms, fn) => {
       setTimeout(() => {
         if (!isStopping) fn()

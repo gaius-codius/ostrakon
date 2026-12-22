@@ -8,7 +8,7 @@ import { createSync, hashOf } from '../src/sync/core'
 import type { Sync, SyncIO, SyncStatus } from '../src/sync/core'
 import { VANISH_GRACE_MS, folderAdapter } from '../src/sync/folder'
 import type { MirrorIO } from '../src/sync/folder'
-import { MemDir, memIO } from './memdir'
+import { MemDir, memIO, sameFolderRun } from './memdir'
 import type { MemIO } from './memdir'
 
 const MIRROR = '/sync/Ostrakon'
@@ -39,6 +39,7 @@ const machine = (host: string, dir: MemDir): Machine => {
       async () => archived,
       async () => `/${host}/notes`,
       async (id: string) => io.view[id],
+      sameFolderRun(),
     ),
   )
   const statuses: SyncStatus[] = []
@@ -588,6 +589,7 @@ describe('folder adapter', () => {
         async () => archived,
         async () => '/office/notes',
         async () => undefined,
+        sameFolderRun(),
       ),
     )
     const statuses: SyncStatus[] = []
