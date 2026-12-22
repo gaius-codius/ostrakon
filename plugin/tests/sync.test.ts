@@ -1367,6 +1367,9 @@ describe('text the hub may not hold is kept when a newer copy replaces it (#214)
     await a.sync.push(a.m.sync)
     hub.hold = undefined
     cache.text = undefined
+    hub.refuse = 'hub refused the token'
+    await a.sync.push(a.m.sync)
+    cache.text = undefined
     phone('fixed')
     await a.sync.pull(a.m.sync)
     expect(extras(a.m, made.id)).toEqual([LONG])
@@ -1478,27 +1481,36 @@ describe('text the hub may not hold is kept when a newer copy replaces it (#214)
     expect(extras(b.m, made.id)).toEqual([LONG])
   })
 
-  test('a session taking back what it said leaves what another said in the same moment', async () => {
-    const { cache, hub, a, b, made, edit, both } = await twoSessions()
-    await edit(a, LONG)
-    await both()
-    const { exclusive } = b.m.sync
-    let isFirst = true
-    // Both are about to send it; the other goes first, and its answer never comes.
-    b.m.sync.exclusive = async work => {
-      if (isFirst) {
-        isFirst = false
-        hub.hold = Promise.reject(new Error('socket hang up'))
-        await a.sync.push(a.m.sync)
-        hub.hold = undefined
-        hub.refuse = 'hub refused the token'
+  for (const [when, turn] of [
+    ['just before', 1],
+    ['between its two tries at', 2],
+  ] as const) {
+    test(`a session taking back what it said leaves what another said ${when} saying it`, async () => {
+      const { cache, hub, a, b, made, edit, both } = await twoSessions()
+      await edit(a, LONG)
+      await both()
+      const { exclusive, save } = b.m.sync
+      let turns = 0
+      // Both are about to send it; the other goes first, and its answer never comes.
+      b.m.sync.exclusive = async work => {
+        turns += 1
+        if (turns === turn) {
+          hub.hold = Promise.reject(new Error('socket hang up'))
+          await a.sync.push(a.m.sync)
+          hub.hold = undefined
+          hub.refuse = 'hub refused the token'
+        }
+        return exclusive(work)
       }
-      return exclusive(work)
-    }
-    await b.sync.push(b.m.sync)
-    expect(isFirst).toBe(false)
-    expect(Object.keys((JSON.parse(cache.text ?? '{}') as { sent: object }).sent)).toEqual([made.id])
-  })
+      b.m.sync.save = async (text, isHeld) => {
+        if (turns < turn) throw new Error('ENOSPC')
+        return save(text, isHeld)
+      }
+      await b.sync.push(b.m.sync)
+      expect(turns).toBeGreaterThanOrEqual(turn)
+      expect(Object.keys((JSON.parse(cache.text ?? '{}') as { sent: object }).sent)).toEqual([made.id])
+    })
+  }
 
   test('nor does a pull of its own, saving just as it starts to send, take that away', async () => {
     const { cache, hub, a, b, made, edit, both } = await twoSessions()
@@ -1585,6 +1597,12 @@ describe('text the hub may not hold is kept when a newer copy replaces it (#214)
     const said = () => (JSON.parse(cache.text ?? '{}') as { sent: Record<string, unknown> }).sent
     await edit(a, 'mine')
     hub.refuse = 'hub refused the token'
+    // Said on the second try.
+    const { save } = a.m.sync
+    a.m.sync.save = async () => {
+      a.m.sync.save = save
+      throw new Error('ENOSPC')
+    }
     await a.sync.push(a.m.sync)
     expect(said()).toEqual({})
     await both()

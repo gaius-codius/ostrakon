@@ -481,9 +481,10 @@ export const createSync = (adapter: SyncAdapter) => {
     const onRead = (disk: Saved) => {
       for (const note of batch) {
         const { id } = note
-        if (sent.get(id)?.at === at) continue
         const theirs = disk.sent?.[id]
-        before.set(id, theirs !== undefined && !isSettled(id, theirs) ? theirs : sent.get(id))
+        // On a second try too: another session may have had its turn since the first.
+        if (theirs !== undefined && theirs.at !== at && !isSettled(id, theirs)) before.set(id, theirs)
+        else if (!before.has(id)) before.set(id, sent.get(id))
         settled.delete(id)
         sent.set(id, { print: fingerprint(note), at })
       }
