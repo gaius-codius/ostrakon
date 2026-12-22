@@ -147,7 +147,7 @@ export const createIO = (env: StoreIO['env'], warn: (text: string) => void, publ
       if (local === undefined || utc === undefined || local.isRunning !== utc.isRunning) return undefined
       return local.isRunning && utc.isRunning ? { ...local, utc: utc.started } : local
     },
-    processSpace: async () => spaceOf(await readlink('/proc/self/ns/pid').catch(() => undefined), await exists('/proc/version')),
+    processSpace: async () => spaceOf(await readlink('/proc/self/ns/pid').catch(() => undefined), await exists('/proc')),
     warn,
     now: async () => Date.now(),
     sleep: ms => Bun.sleep(ms),

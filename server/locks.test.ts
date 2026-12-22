@@ -9,7 +9,9 @@ import { createStore } from '../plugin/src/store'
 import { createIO } from './sync'
 
 const APART = ['unshare', '--user', '--map-current-user', '--pid', '--fork', '--kill-child', '--mount-proc']
-const canPart = process.platform === 'linux' && Bun.which('unshare') !== null && Bun.spawnSync([...APART, 'true']).exitCode === 0
+// Never skipped in CI: ci.yml lets the runner make one.
+const canPart =
+  process.env.CI !== undefined || (process.platform === 'linux' && Bun.which('unshare') !== null && Bun.spawnSync([...APART, 'true']).exitCode === 0)
 const LIMIT = 30_000
 
 const homes: string[] = []
@@ -39,7 +41,12 @@ const apart = (home: string) => {
     }
     return said
   }
-  return { until, end: () => child.stdin.end(), exited: child.exited }
+  // Lets go of the lock if it has it, and waits for the end.
+  const end = async () => {
+    await child.stdin.end()
+    await child.exited
+  }
+  return { until, end }
 }
 
 const machine = () => {
@@ -65,8 +72,12 @@ describe.skipIf(!canPart)('a lock held across process namespaces', () => {
         async () => {
           const before = readFileSync(owner, 'utf8')
           const other = apart(home)
-          expect(await other.until('done')).toBe('busy\ndone\n')
-          expect(readFileSync(owner, 'utf8')).toBe(before)
+          try {
+            expect(await other.until('\n')).toStartWith('busy\n')
+            expect(readFileSync(owner, 'utf8')).toBe(before)
+          } finally {
+            await other.end()
+          }
         },
         'busy',
       )
@@ -81,14 +92,17 @@ describe.skipIf(!canPart)('a lock held across process namespaces', () => {
     async () => {
       const { home, io, owner } = machine()
       const other = apart(home)
-      await other.until('held')
-      const before = readFileSync(owner, 'utf8')
-      const tried = await createStore()
-        .exclusive(io, 'shared', async () => 'taken', 'busy')
-        .catch((error: Error) => error.message)
-      expect(tried).toBe('busy')
-      expect(readFileSync(owner, 'utf8')).toBe(before)
-      other.end()
+      try {
+        await other.until('held')
+        const before = readFileSync(owner, 'utf8')
+        const tried = await createStore()
+          .exclusive(io, 'shared', async () => 'taken', 'busy')
+          .catch((error: Error) => error.message)
+        expect(tried).toBe('busy')
+        expect(readFileSync(owner, 'utf8')).toBe(before)
+      } finally {
+        await other.end()
+      }
       expect(await other.until('done')).toBe('held\ndone\n')
       expect(existsSync(owner)).toBe(false)
     },

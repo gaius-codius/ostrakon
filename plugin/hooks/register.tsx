@@ -263,7 +263,7 @@ const storeIO = async ($: EngineInterface): Promise<StoreIO> => ({
   // A child's is this process's own.
   processSpace: async () => {
     const link = await $.process.run(['readlink', '/proc/self/ns/pid'])
-    return spaceOf(link.exitCode === 0 ? link.stdout : undefined, await $.fs.exists('/proc/version'))
+    return spaceOf(link.exitCode === 0 ? link.stdout : undefined, await $.fs.exists('/proc'))
   },
   warn: text => noteProblem($, 'storage', text),
   now: () => $.clock.now(),

@@ -31,6 +31,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile && bun run typecheck
         working-directory: server
+      # server/locks.test.ts makes a process namespace, which Ubuntu keeps from ordinary users.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: bun test
         working-directory: server
 

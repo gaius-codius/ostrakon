@@ -54,7 +54,7 @@ const machine = (host: string, dir: MemDir): Machine => {
     save: async text => {
       cache.text = text
     },
-    exclusive: work => work(),
+    exclusive: work => work(async () => true),
     status: async status => {
       statuses.push(status)
     },
@@ -597,7 +597,7 @@ describe('folder adapter', () => {
       absorb: async () => ({ failed: [] }),
       load: async () => undefined,
       save: async () => {},
-      exclusive: work => work(),
+      exclusive: work => work(async () => true),
       status: async status => void statuses.push(status),
       warn: () => {},
     }

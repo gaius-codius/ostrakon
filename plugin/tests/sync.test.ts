@@ -111,7 +111,7 @@ const machine = (host: string, dir = new MemDir(), cache: Cache = {}): Machine =
       cache.turn = new Promise<void>(resolve => (done = resolve))
       await before
       try {
-        return await work()
+        return await work(async () => true)
       } finally {
         done()
       }
@@ -1040,6 +1040,23 @@ describe('hub adapter', () => {
 })
 
 describe('two sessions saving the sync cache at once (#206)', () => {
+  test('a session that lost its turn leaves the cache alone, and saves it next time (#216)', async () => {
+    const office = machine('office')
+    await office.store.loadAll(office.io)
+    const made = await office.store.create(office.io, { text: 'one', by: 'you', project: CC })
+    const sync = createSync(new FakeHub().adapter())
+    const { exclusive } = office.sync
+    let isHeld = false
+    office.sync.exclusive = work => exclusive(() => work(async () => isHeld))
+    office.cache.text = 'what another session saved'
+    await sync.pull(office.sync)
+    expect(office.cache.text).toBe('what another session saved')
+    expect(office.dir.warnings.join()).toContain('took over')
+    isHeld = true
+    await sync.pull(office.sync)
+    expect(office.cache.text).toContain(made.id)
+  })
+
   // Holds a session's next cache write, after it has read the cache, until the test lets it go.
   const holdSave = (m: Machine) => {
     let release = () => {}
