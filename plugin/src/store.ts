@@ -526,18 +526,20 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
 
   // Whether a lock whose owner can't be judged from here has been waited out: it's old, and since
   // then has been seen with this owner on enough tries, one after another. Looks closer together
-  // than one wait count once, so two waiters don't halve it. A lock made in a time to come (the
-  // clock was set back since) says nothing of its age: it's as old as this session has known it.
+  // than one wait count once, so two waiters don't halve it. It's at least as old as this session
+  // has known it, whatever its own time says (one to come, once the clock was set back).
   const waitedOut = async (io: StoreIO, path: string, token: string) => {
     const made = await io.stat(path).catch(() => undefined)
     const now = await io.now()
     const last = foreign.get(path)
     const known = last?.token === token && now >= last.at ? last : undefined
     const since = known?.since ?? now
-    const isAhead = made !== undefined && made.mtimeMs > now
-    if (!made || now - (isAhead ? since : made.mtimeMs) <= FOREIGN_LOCK_MS) {
-      if (isAhead) foreign.set(path, { token, since, polls: 0, at: now })
-      else foreign.delete(path)
+    if (!made) {
+      foreign.delete(path)
+      return undefined
+    }
+    if (now - Math.min(made.mtimeMs, since) <= FOREIGN_LOCK_MS) {
+      foreign.set(path, { token, since, polls: 0, at: now })
       return undefined
     }
     const gap = known ? now - known.at : Number.POSITIVE_INFINITY

@@ -1092,6 +1092,15 @@ describe('lock owners in other process namespaces (#216)', () => {
     expect(await changed(store, io, id)).toBe('saved')
   })
 
+  test('a clock set back by about a minute doesn’t double the wait', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, HELD.host)
+    dir.clock -= 62_000
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.clock += 60_000
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
   test('a lock from before namespaces were named is judged as before', async () => {
     const { dir, io, store, id, path } = await setUp('a')
     io.sleep = async () => undefined
