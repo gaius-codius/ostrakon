@@ -1,6 +1,6 @@
 // The mirror's folders on a real disk: links between them are found, and nothing is touched (#214).
 import { afterAll, expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -113,8 +113,9 @@ test.concurrent.each([
 
 test.concurrent('a link made while the sync runs is found on the next look, and it carries on once the link is gone', async () => {
   const s = await start(({ vault }) => vault)
-  await until('it is in step', () => filesIn(s.vault).length === 3 && s.state().isOnline)
   const archive = join(s.vault, 'Archive')
+  // The archived note goes last: until it's there, the folder may not be either.
+  await until('it is in step', () => filesIn(s.vault).length === 3 && existsSync(archive) && filesIn(archive).length === 1 && s.state().isOnline)
   rmSync(archive, { recursive: true })
   symlinkSync(s.notes, archive)
   await until('the reason is said', () => s.state().problem !== '')
