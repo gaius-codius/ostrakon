@@ -76,7 +76,7 @@ export type PaneView = {
   bodyRows: number
   // One status each for the hub and the mirror: `hub offline · 3 queued` while a configured hub
   // can't be reached, or `hub refused: <reason> · 1 queued` while it refuses a note (SPEC §9.4);
-  // then `refused edit kept as a new note` while one is. Empty while all is well.
+  // then `edit kept as a new note` while one is. Empty while all is well.
   syncStatus: string[]
   // `0.10.0 out · ostrakon update` or `restart to use 0.10.0` (src/update.ts); empty otherwise.
   updateNotice: string

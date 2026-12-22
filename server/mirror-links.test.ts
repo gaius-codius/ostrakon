@@ -1,6 +1,6 @@
 // The mirror's folders on a real disk: links between them are found, and nothing is touched (#214).
 import { afterAll, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -28,8 +28,13 @@ const until = async (what: string, isSo: () => boolean) => {
   }
 }
 
-// A session with a mirror; `lay` makes the links once the folders are there. `sh` answers the check.
-const start = async (lay: (paths: { notes: string; vault: string; root: string }) => string, sh = run) => {
+// A session with a mirror; `lay` makes the links once the folders are there. `sh` answers the check;
+// `realpath` by default as where it has no -m: the paths stay as written.
+const start = async (
+  lay: (paths: { notes: string; vault: string; root: string }) => string,
+  sh = run,
+  realpath: (path: string) => Promise<string | undefined> = async () => undefined,
+) => {
   const root = mkdtempSync(join(tmpdir(), 'links-test-'))
   undo.push(() => rmSync(root, { recursive: true, force: true }))
   const [notes, vault] = [join(root, 'data/notes'), join(root, 'vault')]
@@ -57,8 +62,7 @@ const start = async (lay: (paths: { notes: string; vault: string; root: string }
       storeIO: async () => io,
       local: async () => io.view.notes,
       fetch: async () => Promise.reject(new Error('no hub')),
-      // As where realpath has no -m: the paths stay as written.
-      realpath: async () => undefined,
+      realpath,
       run: sh,
       after: (ms, fn) => void setTimeout(() => !isOver && fn(), ms),
       setState: async (_name, fn) => {
@@ -140,3 +144,41 @@ test.concurrent("folders that can't be checked are left alone", async () => {
   expect(s.state().problem).toBe("couldn't check the mirror folder isn't the notes folder")
   expect(filesIn(s.vault)).toEqual([])
 })
+
+test.concurrent.each([
+  ['leads nowhere', ({ vault, root }: { vault: string; root: string }) => symlinkSync(join(root, 'nothing'), join(vault, 'Archive'))],
+  [
+    "can't be entered",
+    ({ vault }: { vault: string }) => {
+      mkdirSync(join(vault, 'Archive'))
+      chmodSync(join(vault, 'Archive'), 0)
+      undo.push(() => chmodSync(join(vault, 'Archive'), 0o755))
+    },
+  ],
+] as const)('an Archive that %s is no known folder: nothing is touched', async (_name, spoil) => {
+  const s = await start(paths => {
+    spoil(paths)
+    return paths.vault
+  })
+  await until('the reason is said', () => s.state().problem !== '')
+  expect(s.state().problem).toBe("couldn't check the mirror folder isn't the notes folder")
+  expect(filesIn(s.vault)).toEqual([])
+  expect(filesIn(s.notes)).toEqual(s.before)
+})
+
+test.concurrent('a mirror path linked to the notes folder, then to another, carries on there without a restart', async () => {
+  const s = await start(
+    ({ notes, root }) => {
+      symlinkSync(notes, join(root, 'link'))
+      return join(root, 'link')
+    },
+    run,
+    async path => (await run(['realpath', '-m', '--', path])).stdout.trim(),
+  )
+  await until('the reason is said', () => s.state().problem !== '')
+  const link = join(s.vault, '../link')
+  rmSync(link)
+  symlinkSync(s.vault, link)
+  await until('it is in step', () => filesIn(s.vault).length === 3 && s.state().isOnline)
+  expect(filesIn(s.notes)).toEqual(s.before)
+}, 40_000)

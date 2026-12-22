@@ -126,13 +126,16 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
     // A local revision the hub may not hold is kept as a new note when a newer copy replaces it,
     // whichever sync brought that copy, and whichever session sent it (#190, #214).
     absorb: async (incoming, isNext) => {
-      await Promise.all(syncs.map(other => other.sync.ready(syncIO(other))))
+      await Promise.all(syncs.map(other => other.sync.ready(syncIO(other), incoming)))
       return store().absorb(await host.storeIO(), incoming, async (local, note) => {
-        if (isNext(local, note)) return false
+        if (await isNext(local, note)) return false
         for (const other of syncs) if (await other.sync.mayLose(syncIO(other), local)) return true
         return false
       })
     },
+    free: async ids => store().free(await host.storeIO(), ids),
+    now: async () => (await host.storeIO()).now(),
+    sleep: async ms => (await host.storeIO()).sleep(ms),
     load: async () => {
       const io = await host.storeIO()
       const path = cachePath(io, syncing)
@@ -205,19 +208,48 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
     if (mirrorDir !== '') {
       const home = (await host.storeIO()).env.home
       // One name per folder however it's spelled (symlinks, `..`): its locks and memory go by it.
-      const dir = await resolvePath(mirrorDir, home, host.realpath)
-      mirror.live = createMirrorStore(dir, 'mirror folder')
-      const { live } = mirror
-      mirror.archive = createMirrorStore(`${dir}/${ARCHIVE_FOLDER}`, undefined, io => live.stillHere(io))
-      const adapter = folderAdapter(
-        mirror.live,
-        mirror.archive,
-        () => mirrorIO('live'),
-        () => mirrorIO('archive'),
-        async () => `${store().root(await host.storeIO())}/notes`,
-        async id => (await local())[id],
-        host.run,
-      )
+      const find = () => resolvePath(mirrorDir, home, host.realpath)
+      const open = (dir: string) => {
+        const live = createMirrorStore(dir, 'mirror folder')
+        mirror.live = live
+        mirror.archive = createMirrorStore(`${dir}/${ARCHIVE_FOLDER}`, undefined, io => live.stillHere(io))
+        for (const which of ['live', 'archive'] as const) views[which] = { notes: {}, problems: [] }
+        return folderAdapter(
+          mirror.live,
+          mirror.archive,
+          () => mirrorIO('live'),
+          () => mirrorIO('archive'),
+          async () => `${store().root(await host.storeIO())}/notes`,
+          async id => (await local())[id],
+          host.run,
+        )
+      }
+      let dir = await find()
+      let folder = open(dir)
+      let isRefused = false
+      // Refused, the path may be a link since put right: it's followed again, and another folder is
+      // started on afresh (its run differs, so the core pulls it whole).
+      const followed = async <T>(work: () => Promise<T>) => {
+        const now = isRefused ? await find() : dir
+        if (now !== dir) {
+          dir = now
+          folder = open(dir)
+        }
+        try {
+          const result = await work()
+          isRefused = false
+          return result
+        } catch (error) {
+          isRefused = error instanceof SyncRefused
+          throw error
+        }
+      }
+      const adapter: SyncAdapter = {
+        name: folder.name,
+        isFolder: true,
+        pull: (cursor, waitS) => followed(() => folder.pull(cursor, waitS)),
+        push: notes => followed(() => folder.push(notes)),
+      }
       syncs.push({ name: 'mirror', target: mirrorDir, sync: createSync(whileHere('mirror', adapter)) })
     }
     for (const syncing of syncs) {

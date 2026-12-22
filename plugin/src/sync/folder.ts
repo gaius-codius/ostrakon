@@ -36,10 +36,26 @@ const MASS_VANISH = 5
 // The mirror's folder for archived and deleted notes.
 export const ARCHIVE_FOLDER = 'Archive'
 
-// Which two of the mirror, its Archive folder and the notes folder are one folder, links and mounts
-// followed (`-ef` compares the folders themselves; a path with nothing there is no folder). `done`
-// tells "all different" from a shell that never got there.
-const SAME_FOLDER = '[ "$1" -ef "$3" ] && echo mirror; [ "$2" -ef "$3" ] && echo archive; [ "$1" -ef "$2" ] && echo itself; echo done'
+// Which two of the mirror, its Archive folder and the notes folder are one folder: by their real
+// paths, or as the same folder under two (a mount, a file system that ignores case). One with nothing
+// at its path is no folder yet. Fails, saying nothing, when one that's there can't be entered or a
+// link leads nowhere. Some network folders number all their folders alike: where one can't be told
+// from its own parent, only the paths count.
+const SAME_FOLDER = `
+real() {
+  if [ -e "$1" ]; then (CDPATH= cd -P -- "$1" && pwd -P)
+  elif [ -L "$1" ]; then return 1
+  else printf 'none %s\n' "$1"; fi
+}
+same() {
+  [ "$1" = "$2" ] && return 0
+  [ -d "$1" ] && [ -d "$2" ] && [ "$1" -ef "$2" ] && ! [ "$1" -ef "$1/.." ]
+}
+mirror=$(real "$1") && archive=$(real "$2") && notes=$(real "$3") || exit 1
+same "$mirror" "$notes" && echo mirror
+same "$archive" "$notes" && echo archive
+same "$mirror" "$archive" && echo itself
+echo done`
 const SAME_SAID: Record<string, string> = {
   mirror: 'mirror folder is the notes folder',
   archive: `mirror's ${ARCHIVE_FOLDER} folder is the notes folder`,

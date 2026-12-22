@@ -51,6 +51,9 @@ const machine = (host: string, dir: MemDir): Machine => {
       return io.view
     },
     absorb: incoming => store.absorb(io, incoming),
+    free: async () => [],
+    now: () => io.now(),
+    sleep: io.sleep,
     load: async () => cache.text,
     save: async text => {
       cache.text = text
@@ -597,6 +600,9 @@ describe('folder adapter', () => {
       local: async () => io.view,
       current: async () => io.view,
       absorb: async () => ({ failed: [] }),
+      free: async () => [],
+      now: () => io.now(),
+      sleep: io.sleep,
       load: async () => undefined,
       save: async () => {},
       exclusive: work => work(async () => true),
