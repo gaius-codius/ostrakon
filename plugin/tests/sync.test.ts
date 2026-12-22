@@ -1462,18 +1462,60 @@ describe('text the hub may not hold is kept when a newer copy replaces it (#214)
     expect(last(a.m)).toMatchObject({ queued: 0, problem: '' })
   })
 
-  test("a cache nobody can read doesn't stop notes going out", async () => {
-    const { hub, a, made, edit } = await twoSessions()
-    a.m.sync.load = async () => Promise.reject(new Error('EACCES'))
-    await edit(a, 'mine')
+  test("nothing is sent while the cache can't be read: another session may still read it", async () => {
+    const { hub, a, b, made, edit, phone } = await twoSessions()
+    const { load } = a.m.sync
+    a.m.sync.load = async () => Promise.reject(new Error('EIO'))
+    await edit(a, LONG)
+    const sent = hub.sent.length
     await a.sync.push(a.m.sync)
-    expect(hub.notes.get(made.id)?.note.text).toBe('mine')
+    expect(hub.sent).toHaveLength(sent)
+    expect(last(a.m)).toMatchObject({ queued: 1, problem: "couldn't save the sync record; trying again" })
+    a.m.sync.load = load
+    await a.sync.push(a.m.sync)
+    phone('fixed')
+    await b.sync.pull(b.m.sync)
+    expect(extras(b.m, made.id)).toEqual([LONG])
+  })
+
+  test('a session taking back what it said leaves what another said in the same moment', async () => {
+    const { cache, hub, a, b, made, edit, both } = await twoSessions()
+    await edit(a, LONG)
+    await both()
+    const { exclusive } = b.m.sync
+    let isFirst = true
+    // Both are about to send it; the other goes first, and its answer never comes.
+    b.m.sync.exclusive = async work => {
+      if (isFirst) {
+        isFirst = false
+        hub.hold = Promise.reject(new Error('socket hang up'))
+        await a.sync.push(a.m.sync)
+        hub.hold = undefined
+        hub.refuse = 'hub refused the token'
+      }
+      return exclusive(work)
+    }
+    await b.sync.push(b.m.sync)
+    expect(isFirst).toBe(false)
+    expect(Object.keys((JSON.parse(cache.text ?? '{}') as { sent: object }).sent)).toEqual([made.id])
+  })
+
+  test('a refusal saved by a version from before this still covers an edit on top of it', async () => {
+    const { dir, cache, hub, a, made, edit, phone } = await twoSessions()
+    await edit(a, LONG)
+    await a.sync.push(a.m.sync)
+    const { sent: _, ...older } = JSON.parse(cache.text ?? '{}') as Record<string, unknown>
+    cache.text = JSON.stringify(older)
+    await edit(a, `${LONG}, more`)
+    phone('fixed')
+    const c = await synced(hub, 'office', dir, cache)
+    expect(extras(c.m, made.id)).toEqual([`${LONG}, more`])
   })
 
   test('an answer on its way is waited for: text the hub takes makes no extra note', async () => {
     const { hub, a, b, made, edit, both, phone } = await twoSessions()
+    // The other session hasn't looked since this edit.
     await edit(a, 'mine')
-    await both()
     let answer = () => {}
     hub.hold = new Promise(resolve => (answer = resolve))
     const pushing = a.sync.push(a.m.sync)

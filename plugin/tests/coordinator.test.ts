@@ -542,3 +542,41 @@ describe('text the hub may not hold, through the coordinator (#214)', () => {
     expect(await texts(b.store, ioB)).toEqual([LONG, 'phone'])
   })
 })
+
+test('mirror edits that could only be written on a later try make no extra note (#214)', async () => {
+  const dir = new MemDir()
+  dir.put('/mnt/.keep', '')
+  const fetch: Fetch = async (_url, init) => {
+    const sent = init.method === 'POST' ? (JSON.parse(init.body ?? '{}') as { notes: Note[] }).notes : []
+    return { status: 200, ok: true, text: JSON.stringify({ notes: [], cursor: '0', hub: 'h1', rejected: sent.map(({ id }) => ({ id, reason: 'too long' })) }) }
+  }
+  const io = memIO(dir)
+  const { store, sync, tick } = session(io, { hubUrl: 'http://hub', hubToken: 't', mirrorDir: '/mnt/vault' }, fetch)
+  await store.loadAll(io)
+  const note = await store.create(io, { text: 'far too long', by: 'you', project: CC })
+  await sync.start()
+  await tick(40)
+  const name = dir.names('/mnt/vault').find(file => dir.get(`/mnt/vault/${file}`)?.includes(note.id)) ?? ''
+  expect(name).not.toBe('')
+  const { move } = io
+  let [isFull, failures] = [true, 0]
+  io.move = async (from, to) => {
+    if (!to.endsWith(`/notes/${note.id}.md`) || !isFull) return move(from, to)
+    failures += 1
+    return { exitCode: 1, stderr: 'No space left on device' }
+  }
+  const edit = (from: string, to: string) => {
+    dir.clock += 10_000
+    dir.put(`/mnt/vault/${name}`, (dir.get(`/mnt/vault/${name}`) ?? '').replace(from, to))
+  }
+  edit('far too long', 'far too long, edited')
+  await tick(40)
+  // Edited again while the first edit still waits to be written here.
+  edit('edited', 'edited twice')
+  await tick(40)
+  expect(failures).toBeGreaterThan(1)
+  isFull = false
+  await tick(40)
+  await store.scan(io)
+  expect(Object.values(io.view).map(({ text }) => text.trim())).toEqual(['far too long, edited twice'])
+})
