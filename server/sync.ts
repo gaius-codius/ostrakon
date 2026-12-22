@@ -404,7 +404,8 @@ const sync = async (home: string, env: Env): Promise<number> => {
   await save()
   const beat = setInterval(() => void save(), HEARTBEAT_MS)
 
-  await look(store.loadAll(io))
+  // A drive that hangs here never keeps it from stopping.
+  await Promise.race([look(store.loadAll(io)), stopped])
   if (!isStopping) await coordinator.start()
 
   const polling = (async () => {

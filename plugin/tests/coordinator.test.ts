@@ -246,7 +246,7 @@ describe('a notes folder that is away', () => {
     expect([...hub.notes.values()].map(note => note.text)).toEqual(['just in time'])
   })
 
-  test('a file deleted in the mirror while the notes folder is away archives its note once it’s back', async () => {
+  test('a file deleted in the mirror while the notes folder is away archives its note once it’s back, and an edit beside it isn’t missed', async () => {
     const dir = new MemDir()
     dir.put('/mnt/vault/board.canvas', '{}')
     const io = memIO(dir)
@@ -265,6 +265,8 @@ describe('a notes folder that is away', () => {
       if (ms === 2000 && ++slept === 2) {
         mount = unmount(dir)
         await s.store.scan(io).catch(() => undefined)
+        // An edit seen in the very look that finds the deletion due.
+        dir.put('/mnt/vault/two.md', (dir.get('/mnt/vault/two.md') ?? '').replace(/two\s*$/, 'two, edited\n'))
       }
       return sleep(ms)
     }
@@ -274,6 +276,7 @@ describe('a notes folder that is away', () => {
     mount()
     await s.tick(60)
     expect(Object.values(io.view).map(note => `${note.text} ${note.status}`)).toContain('one archived')
+    expect(Object.values(io.view).map(note => note.text.trim())).toContain('two, edited')
   })
 
   test('a mirror that only ever held archived notes isn’t made again when its drive goes', async () => {

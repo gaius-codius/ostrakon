@@ -841,7 +841,8 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
       // A new machine's first note from elsewhere: the folder may not be there yet.
       const dir = dirOf(io)
       await stillHere(io)
-      if (!(await io.exists(dir)) && !(await io.mkdirs(dir))) throw new StorageError(`couldn't create ${dir}`)
+      // A folder within another is never made with its parent, which may be a drive that just went.
+      if (!(await io.exists(dir)) && !(await (layout.within ? io.mkdir(dir) : io.mkdirs(dir)))) throw new StorageError(`couldn't create ${dir}`)
       const local = mergeAll(parsed.values())
       let written = 0
       for (const note of incoming) {

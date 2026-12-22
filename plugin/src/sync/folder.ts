@@ -202,8 +202,14 @@ export const folderAdapter = (
       handed = isFull ? new Map() : handed
       for (const note of found) handed.set(note.id, fingerprint(note))
       for (const id of [...handed.keys()]) if (view[id] === undefined) handed.delete(id)
-      await sort(io, aio, misplaced(io, aio))
-      const notes = [...found, ...(await settle(io, aio))]
+      const notes = await (async () => {
+        await sort(io, aio, misplaced(io, aio))
+        return [...found, ...(await settle(io, aio))]
+      })().catch(error => {
+        // The core gets none of these, so the next pull is a full one: none counts as handed.
+        cursor = ''
+        throw error
+      })
       cursor = String(++pulls)
       return { notes, cursor, hub: runOf() }
     },
