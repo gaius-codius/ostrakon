@@ -6,6 +6,8 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Added
 
 - `ostrakon sync` keeps your notes in sync with the hub and the mirror folder while no Claude Code session runs. `./install.sh --sync` runs it as a systemd user service, `ostrakon sync --status` and `ostrakon doctor` say how it's doing, and `ostrakon update` restarts it (README, Sync with no session running).
@@ -247,7 +249,8 @@ The first public release.
 - `ostrakon pair`: a QR code with a one-time code (5 minutes, works once) pairs a phone with the hub; `--token` prints the long-lived link instead.
 - The `ostrakon` command (`pair`, `hub`, `update`, `version`), `install.sh` and `update.sh`.
 
-[Unreleased]: https://github.com/gaius-codius/ostrakon/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/gaius-codius/ostrakon/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/gaius-codius/ostrakon/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/gaius-codius/ostrakon/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/gaius-codius/ostrakon/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/gaius-codius/ostrakon/compare/v0.8.1...v0.9.0
