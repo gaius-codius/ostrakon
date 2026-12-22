@@ -18,6 +18,8 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Changed
 
+- After updating, restart every open Claude Code session. One still on an older version can take a newer one's locks and drop its sync records, which can lose text.
+- Tested with Claude Code 2.1.356 and Bun 1.5.0.
 - A notes folder or mirror folder that held notes and is now missing or empty (a drive not mounted) is left alone. Sessions and `ostrakon jot` save nothing there and say so, rather than making a new folder; before, a mirror's only note could be archived, or every note written onto the bare mount point. To start over in an empty folder, put any file in it.
 - `ostrakon jot` refuses a note over 64 KB.
 - The hub refuses a note over 64 KB, from sync, `/api/jot` and the phone. A note it already holds over the cap still syncs, but can't grow.
