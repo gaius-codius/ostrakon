@@ -286,9 +286,11 @@ export const createSync = (adapter: SyncAdapter) => {
       await io.exclusive(async isHeld => {
         const disk = parse(await io.load())
         // What another session learned since is newer than what this one knew before: taken in, never
-        // written back over.
+        // written back over. A folder's is a record of what its files held, in any session's run
+        // (`isNext` asks it), so what the file says is kept too, but not taken in.
         const theirs = !isSnapshot && disk.hub !== undefined && disk.hub === hub ? (disk.known ?? {}) : {}
         for (const [id, print] of Object.entries(theirs)) if (!learned.has(id)) known.set(id, print)
+        const others = adapter.isFolder ? Object.entries(disk.known ?? {}).filter(([id]) => !learned.has(id)) : []
         // Refusals and kept notes aren't about the hub's run: a snapshot keeps the other sessions' too.
         // Judged by the folder as it is now: a view from before the last poll may lack the note
         // another session refused or kept, and would drop its entry.
@@ -307,7 +309,7 @@ export const createSync = (adapter: SyncAdapter) => {
         await io.save(
           JSON.stringify({
             hub,
-            known: Object.fromEntries(known),
+            known: { ...Object.fromEntries(known), ...Object.fromEntries(others) },
             refused: Object.fromEntries(refused),
             sent: { ...Object.fromEntries(outstanding), ...Object.fromEntries(sent) },
             kept: Object.fromEntries(kept),

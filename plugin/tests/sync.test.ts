@@ -1605,4 +1605,34 @@ describe('text the hub may not hold is kept when a newer copy replaces it (#214)
     expect(a.m.io.view[made.id]?.text).toBe('fixed')
     expect(extras(a.m, made.id)).toEqual([])
   })
+
+  test("a session a look behind on the mirror doesn't unsay what another saw it hold", async () => {
+    const [dir, cache, folder] = [new MemDir(), {} as Cache, new FakeHub()]
+    // A mirror: its own run in each session, so the shared record is never of this one's.
+    const mirrored = async () => {
+      const m = machine('office', dir, cache)
+      await m.store.loadAll(m.io)
+      const run = `run-${Math.random()}`
+      const adapter = folder.adapter()
+      const pull: SyncAdapter['pull'] = async (cursor, waitS) => ({ ...(await adapter.pull(cursor, waitS)), hub: run })
+      const sync = createSync({ ...adapter, isFolder: true, pull, push: async notes => ({ ...(await adapter.push(notes)), hub: run }) })
+      await sync.pull(m.sync)
+      return { m, sync }
+    }
+    const a = await mirrored()
+    const made = await a.m.store.create(a.m.io, { text: 'one', by: 'you', project: CC })
+    await a.sync.push(a.m.sync)
+    const b = await mirrored()
+    // The other's look ends just before the edit, and it saves after this one has taken it in.
+    const { exclusive } = b.m.sync
+    b.m.sync.exclusive = async work => {
+      folder.put({ ...made, text: 'two', updated: new Date(dir.clock + 60_000).toISOString() })
+      await a.sync.pull(a.m.sync)
+      return exclusive(work)
+    }
+    await b.sync.pull(b.m.sync)
+    const two = a.m.io.view[made.id] as Note
+    expect(two.text).toBe('two')
+    expect((JSON.parse(cache.text ?? '{}') as { known: Record<string, string> }).known[made.id]).toBe(fingerprint(two))
+  })
 })
