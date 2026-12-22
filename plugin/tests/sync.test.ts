@@ -100,7 +100,7 @@ const machine = (host: string, dir = new MemDir(), cache: Cache = {}): Machine =
       // Optional, so these tests run (and fail on what they check) against a core without them.
       await Promise.all(keepers.map(keeper => keeper.ready?.(sync, incoming)))
       return store.absorb(io, incoming, async (local, note) => {
-        if (await isNext?.(local, note)) return false
+        if (isNext?.(local, note)) return false
         for (const keeper of keepers) if (await keeper.mayLose?.(sync, local)) return true
         return false
       })
@@ -1497,6 +1497,30 @@ describe('text the hub may not hold is kept when a newer copy replaces it (#214)
     }
     await b.sync.push(b.m.sync)
     expect(isFirst).toBe(false)
+    expect(Object.keys((JSON.parse(cache.text ?? '{}') as { sent: object }).sent)).toEqual([made.id])
+  })
+
+  test('nor does a pull of its own, saving just as it starts to send, take that away', async () => {
+    const { cache, hub, a, b, made, edit, both } = await twoSessions()
+    await edit(a, LONG)
+    await both()
+    hub.hold = Promise.reject(new Error('socket hang up'))
+    await a.sync.push(a.m.sync)
+    hub.hold = undefined
+    const { current } = b.m.sync
+    let pushing: Promise<void> | undefined
+    // The pull has read the other's entry, and hasn't written the file yet.
+    b.m.sync.current = async () => {
+      if (!pushing) {
+        pushing = b.sync.push(b.m.sync)
+        await settle()
+      }
+      return current()
+    }
+    hub.refuse = 'hub refused the token'
+    await b.sync.pull(b.m.sync)
+    await pushing
+    expect(pushing).toBeDefined()
     expect(Object.keys((JSON.parse(cache.text ?? '{}') as { sent: object }).sent)).toEqual([made.id])
   })
 

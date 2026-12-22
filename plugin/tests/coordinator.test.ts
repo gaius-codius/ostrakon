@@ -439,36 +439,53 @@ test('a refused note edited, then deleted, in the mirror makes no extra note; th
   expect(Object.keys(io.view)).toHaveLength(3)
 })
 
-test('a mirror edit taken in by a session that never saw the mirror hold the text makes no extra note (#214)', async () => {
-  const dir = new MemDir()
-  dir.put('/mnt/.keep', '')
-  dir.running.set(1, 'a').set(2, 'b')
-  const fetch: Fetch = async (_url, init) => {
-    const sent = init.method === 'POST' ? (JSON.parse(init.body ?? '{}') as { notes: Note[] }).notes : []
-    return { status: 200, ok: true, text: JSON.stringify({ notes: [], cursor: '0', hub: 'h1', rejected: sent.map(({ id }) => ({ id, reason: 'too long' })) }) }
-  }
-  const options = { hubUrl: 'http://hub', hubToken: 't', mirrorDir: '/mnt/vault' }
-  const [io, ioB] = [memIO(dir, { pid: 1 }), memIO(dir, { pid: 2 })]
-  const [a, b] = [session(io, options, fetch), session(ioB, options, fetch)]
-  await a.store.loadAll(io)
-  await b.store.loadAll(ioB)
-  await a.sync.start()
-  await b.sync.start()
-  await a.tick(40)
-  await b.tick(40)
-  const note = await a.store.create(io, { text: 'far too long', by: 'you', project: CC })
-  a.sync.schedulePush()
-  await a.tick(40)
-  const name = dir.names('/mnt/vault').find(file => dir.get(`/mnt/vault/${file}`)?.includes(note.id)) ?? ''
-  expect(name).not.toBe('')
-  // The other session has read the note, but its mirror sync hasn't looked since; it finds the edit.
-  await b.store.scan(ioB)
-  dir.clock += 10_000
-  dir.put(`/mnt/vault/${name}`, (dir.get(`/mnt/vault/${name}`) ?? '').replace('far too long', 'far too long, edited'))
-  await b.tick(40)
-  await b.store.scan(ioB)
-  expect(Object.values(ioB.view).map(({ text }) => text.trim())).toEqual(['far too long, edited'])
-})
+for (const [when, failing] of [
+  ['at once', 0],
+  ['on a later try', 1],
+] as const) {
+  test(`a mirror edit taken in, ${when}, by a session that never saw the mirror hold the text makes no extra note (#214)`, async () => {
+    const dir = new MemDir()
+    dir.put('/mnt/.keep', '')
+    dir.running.set(1, 'a').set(2, 'b')
+    const fetch: Fetch = async (_url, init) => {
+      const sent = init.method === 'POST' ? (JSON.parse(init.body ?? '{}') as { notes: Note[] }).notes : []
+      return {
+        status: 200,
+        ok: true,
+        text: JSON.stringify({ notes: [], cursor: '0', hub: 'h1', rejected: sent.map(({ id }) => ({ id, reason: 'too long' })) }),
+      }
+    }
+    const options = { hubUrl: 'http://hub', hubToken: 't', mirrorDir: '/mnt/vault' }
+    const [io, ioB] = [memIO(dir, { pid: 1 }), memIO(dir, { pid: 2 })]
+    const [a, b] = [session(io, options, fetch), session(ioB, options, fetch)]
+    await a.store.loadAll(io)
+    await b.store.loadAll(ioB)
+    await a.sync.start()
+    await b.sync.start()
+    await a.tick(40)
+    await b.tick(40)
+    const note = await a.store.create(io, { text: 'far too long', by: 'you', project: CC })
+    a.sync.schedulePush()
+    await a.tick(40)
+    const name = dir.names('/mnt/vault').find(file => dir.get(`/mnt/vault/${file}`)?.includes(note.id)) ?? ''
+    expect(name).not.toBe('')
+    // The other session has read the note, but its mirror sync hasn't looked since; it finds the edit.
+    await b.store.scan(ioB)
+    const { move } = ioB
+    let failures = 0
+    ioB.move = async (from, to) => {
+      if (!to.endsWith(`/notes/${note.id}.md`) || failures >= failing) return move(from, to)
+      failures += 1
+      return { exitCode: 1, stderr: 'No space left on device' }
+    }
+    dir.clock += 10_000
+    dir.put(`/mnt/vault/${name}`, (dir.get(`/mnt/vault/${name}`) ?? '').replace('far too long', 'far too long, edited'))
+    await b.tick(40)
+    await b.store.scan(ioB)
+    expect(failures).toBe(failing)
+    expect(Object.values(ioB.view).map(({ text }) => text.trim())).toEqual(['far too long, edited'])
+  })
+}
 
 describe('text the hub may not hold, through the coordinator (#214)', () => {
   const LONG = 'far too long for it'

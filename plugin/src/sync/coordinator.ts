@@ -128,7 +128,7 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
     absorb: async (incoming, isNext) => {
       await Promise.all(syncs.map(other => other.sync.ready(syncIO(other), incoming)))
       return store().absorb(await host.storeIO(), incoming, async (local, note) => {
-        if (await isNext(local, note)) return false
+        if (isNext(local, note)) return false
         for (const other of syncs) if (await other.sync.mayLose(syncIO(other), local)) return true
         return false
       })

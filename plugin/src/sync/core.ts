@@ -36,7 +36,7 @@ export type SyncIO = {
   // Writes the notes that win against the local copies; resolves the ids it couldn't write, and
   // the new notes it saved local text in (`keep` in src/store.ts) that the hub may not hold.
   // `isNext` says a note is the local one edited further, so nothing of it is lost.
-  absorb: (notes: Note[], isNext: (local: Note, note: Note) => Promise<boolean>) => Promise<{ failed: string[]; kept?: Note[] }>
+  absorb: (notes: Note[], isNext: (local: Note, note: Note) => boolean) => Promise<{ failed: string[]; kept?: Note[] }>
   // Waits for whoever is changing one of these notes now (its lock) to be done; resolves the ids it
   // couldn't wait out.
   free: (ids: string[]) => Promise<string[]>
@@ -149,8 +149,12 @@ export const createSync = (adapter: SyncAdapter) => {
   const settled = new Map<string, { print: string; at?: number }>()
   // Ids whose `known` this session learned since it last saved: the file's is newer for the rest.
   const learned = new Set<string>()
-  // id → the revision the other side held before the copy being taken in now.
-  const prior = new Map<string, string | undefined>()
+  // id → the revisions the other side is known to have held before the copy being taken in now, kept
+  // until that copy is written here.
+  const prior = new Map<string, Set<string>>()
+  const addPrior = (id: string, print: string | undefined) => {
+    if (print !== undefined) prior.set(id, (prior.get(id) ?? new Set()).add(print))
+  }
   // Pulled notes that won but couldn't be written here (a lock held too long, a full disk): tried
   // again with every pull, so the cursor moving past them doesn't lose them.
   const unwritten = new Map<string, Note>()
@@ -298,7 +302,7 @@ export const createSync = (adapter: SyncAdapter) => {
         onRead?.(disk)
         // What another session learned since is newer than what this one knew before: taken in, never
         // written back over. A folder's is a record of what its files held, in any session's run
-        // (`isNext` asks it), so what the file says is kept too, but not taken in.
+        // (`take` asks it), so what the file says is kept too, but not taken in.
         const theirs = !isSnapshot && disk.hub !== undefined && disk.hub === hub ? (disk.known ?? {}) : {}
         for (const [id, print] of Object.entries(theirs)) if (!learned.has(id)) known.set(id, print)
         const others = adapter.isFolder ? Object.entries(disk.known ?? {}).filter(([id]) => !learned.has(id)) : []
@@ -357,7 +361,7 @@ export const createSync = (adapter: SyncAdapter) => {
     await load(io)
     const { id } = note
     const print = fingerprint(note)
-    if (known.get(id) === print || prior.get(id) === print) return false
+    if (known.get(id) === print || prior.get(id)?.has(print)) return false
     const disk = await io.load().then(parse, (): Saved => ({ isDamaged: true }))
     if (disk.hub !== undefined && disk.hub === hub && disk.known?.[id] === print) return false
     if (disk.isDamaged || sent.has(id)) return true
@@ -398,8 +402,7 @@ export const createSync = (adapter: SyncAdapter) => {
   // folder can move backwards: a restored file, a winning conflict copy removed) and needs ours.
   // `held` is what the other side was known to hold before.
   const take = async (io: SyncIO, notes: Note[], held: ReadonlyMap<string, string> = known) => {
-    // One still waiting to be written keeps what was held before it: that's what is here.
-    for (const note of notes) if (!unwritten.has(note.id) || !prior.has(note.id)) prior.set(note.id, held.get(note.id))
+    for (const note of notes) addPrior(note.id, held.get(note.id))
     // A refused revision the other side holds after all (taken since) isn't only here any more.
     for (const note of notes) if (known.get(note.id) === refused.get(note.id)?.fingerprint) refused.delete(note.id)
     // The other side's copy moving (a trim elsewhere, a restored database) lifts a refusal of the
@@ -407,6 +410,11 @@ export const createSync = (adapter: SyncAdapter) => {
     for (const note of notes) {
       known.set(note.id, fingerprint(note))
       learned.add(note.id)
+    }
+    // Another session may be the one that saw the folder hold what's here now.
+    if (adapter.isFolder) {
+      const shared = await io.load().then(parse, (): Saved => ({}))
+      for (const note of notes) addPrior(note.id, shared.known?.[note.id])
     }
     // A revision still waiting to be written is replaced only by one that beats it.
     const incoming = new Map(unwritten)
@@ -431,13 +439,8 @@ export const createSync = (adapter: SyncAdapter) => {
     const waiting = differ.filter(note => isWaiting(note.id))
     const free = differ.filter(note => !isWaiting(note.id))
     // A folder's file changed from the very revision here, by no other machine's session (which
-    // would have named itself in it): someone edited it in another app. Another session may be the
-    // one that saw the folder hold that revision.
-    const isNext = async (mine: Note, note: Note) => {
-      if (!adapter.isFolder || note.origin !== mine.origin) return false
-      const print = fingerprint(mine)
-      return prior.get(note.id) === print || (await io.load().then(parse, (): Saved => ({}))).known?.[note.id] === print
-    }
+    // would have named itself in it): someone edited it in another app.
+    const isNext = (mine: Note, note: Note) => adapter.isFolder === true && note.origin === mine.origin && prior.get(note.id)?.has(fingerprint(mine)) === true
     const absorbed = free.length > 0 ? await io.absorb(free, isNext) : { failed: [] }
     const failed = new Set([...absorbed.failed, ...waiting.map(note => note.id)])
     for (const id of incoming.keys()) if (!failed.has(id)) prior.delete(id)
@@ -472,12 +475,17 @@ export const createSync = (adapter: SyncAdapter) => {
     if (adapter.isFolder) return { going: batch, retract: () => {} }
     // Its own, so taking it back never takes another session's of the same moment.
     const at = (await io.now()) - Math.random()
-    const before = new Map(batch.map(({ id }) => [id, sent.get(id)]))
-    // Another session may have said it sends one of them up to the moment this is written over it.
+    const before = new Map<string, Sent | undefined>()
+    // Said only here, with the file read and its lock held: another session, or another save of this
+    // one, may have written up to this moment.
     const onRead = (disk: Saved) => {
-      for (const { id } of batch) {
+      for (const note of batch) {
+        const { id } = note
+        if (sent.get(id)?.at === at) continue
         const theirs = disk.sent?.[id]
-        if (theirs !== undefined && theirs.at !== at && !isSettled(id, theirs)) before.set(id, theirs)
+        before.set(id, theirs !== undefined && !isSettled(id, theirs) ? theirs : sent.get(id))
+        settled.delete(id)
+        sent.set(id, { print: fingerprint(note), at })
       }
     }
     const retract = (notes: Note[]) => {
@@ -491,10 +499,6 @@ export const createSync = (adapter: SyncAdapter) => {
           settled.set(id, mine)
         }
       }
-    }
-    for (const note of batch) {
-      settled.delete(note.id)
-      sent.set(note.id, { print: fingerprint(note), at })
     }
     try {
       // Not sent unless it's said: nobody else would know.
