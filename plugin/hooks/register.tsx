@@ -171,6 +171,8 @@ let syncer: SyncCoordinator | undefined
 // then and, after a problem, on the next poll.
 let report = freshReport('', '')
 let isReportDirty = false
+// What the last poll of the notes folder failed with; '' when it didn't.
+let pollProblem = ''
 let isReportSaving = false
 
 const cacheEnv = async ($: EngineInterface) => ({ home: await $.env.get('HOME'), cache: await $.env.get('OSTRAKON_CACHE') })
@@ -1753,7 +1755,15 @@ export const register: Register = (on, options) => {
           }),
         )
         .then(() => joinFolderNotes($))
-        .catch(error => reportStorage($, error))
+        .then(() => {
+          pollProblem = ''
+        })
+        // Said once while it lasts (a notes folder that's away), not every poll.
+        .catch(error => {
+          if (messageOf(error) === pollProblem) return
+          pollProblem = messageOf(error)
+          reportStorage($, error)
+        })
     })
     syncer ??= createSyncCoordinator(
       () => store,

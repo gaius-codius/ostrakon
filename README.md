@@ -40,6 +40,8 @@ Sync is optional and works both ways. Add, edit, move or archive a note on one m
 - **A folder** (the `mirrorDir` option): ostrakon keeps a copy of your notes in a folder, and whatever syncs that folder (Dropbox, Syncthing, any synced drive) carries them between machines. Point it at an Obsidian vault and you can edit notes there too; your edits come back. Obsidian shows each note's metadata as Properties at the top; to hide them, set Settings → Editor → Properties in document to Hidden. No server needed.
 - **Both at once**: they work independently, so you can use the hub for your phone and a folder for Obsidian.
 
+**With no session running**, notes sync the next time you open Claude Code. To keep them in sync all the time (Obsidian edits, notes from your phone), run the [background sync](#sync-with-no-session-running).
+
 **On your phone**, the hub's web app installs to the Home Screen and opens straight to a note field. You can triage there too (edit, move, archive, mark sent), and anything you capture offline is kept until the hub is reachable again. To pair a phone, scan the QR code that `ostrakon pair` shows. An iOS Shortcut can send a note from the share sheet or Siri without opening the app. Details: [`docs/phone.md`](docs/phone.md).
 
 <p align="center"><img src="docs/images/phone.png" width="300" alt="The phone app: a note field, then open notes grouped by project, with Claude's proposals marked"></p>
@@ -112,7 +114,7 @@ ostrakon update --release   # switch back to releases
 ostrakon version
 ```
 
-If you installed a release, `update` moves you to the newest one; if you're on a branch, it pulls that branch (and stops rather than touch commits of your own). It restarts the hub if it's running here, after new code or when the hub still runs an older release, and lists what changed. Restart any open Claude Code sessions to pick up the new version. Each release's changes are in [`CHANGELOG.md`](CHANGELOG.md).
+If you installed a release, `update` moves you to the newest one; if you're on a branch, it pulls that branch (and stops rather than touch commits of your own). It restarts the hub and the [background sync](#sync-with-no-session-running) if they're running here, after new code or when one still runs an older release, and lists what changed. Restart any open Claude Code sessions to pick up the new version. Each release's changes are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ### Update check
 
@@ -136,7 +138,7 @@ Once a day, the mod asks the git remote of the checkout it runs from whether a n
 ostrakon doctor
 ```
 
-It checks that the mod loads, that its [keybindings](#keybindings) are set, which Claude Code version last ran it and whether anything went wrong there, your notes folder, the hub and its token, the tools ostrakon needs, and whether `ostrakon scratch` can run here, and says what to fix. It changes nothing and never prints your token, so its output is safe to paste into a bug report.
+It checks that the mod loads, that its [keybindings](#keybindings) are set, which Claude Code version last ran it and whether anything went wrong there, your notes folder, the hub and its token, the background sync, the tools ostrakon needs, and whether `ostrakon scratch` can run here, and says what to fix. It changes nothing and never prints your token, so its output is safe to paste into a bug report.
 
 ### Keybindings
 
@@ -183,6 +185,27 @@ Set these under the plugin's options (`pluginConfigs.ostrakon.options` in your s
 | `mirrorDir` | empty | A folder to keep a synced copy of your notes in, such as a Dropbox or Syncthing folder or part of an Obsidian vault. |
 | `updateCheck` | on | Check once a day for a new release and say so in the pane's footer ([Update check](#update-check)). Install-script installs only. |
 
+## Sync with no session running
+
+```bash
+./install.sh --sync
+```
+
+This runs `ostrakon sync` as a systemd user service (Linux only for now). It uses the mod's own `hubUrl`, `hubToken`, `mirrorDir` and `notesDir`, so set those first. It's safe beside open sessions.
+
+```bash
+ostrakon sync --status      # how it's doing; ostrakon doctor shows this too
+ostrakon sync --restart     # after changing those settings
+systemctl --user disable --now ostrakon-sync    # turn it off
+```
+
+- **Logged out:** it stops when you log out, unless you run `loginctl enable-linger "$USER"`.
+- **Without systemd:** run `ostrakon sync` however you like to keep things running.
+
+### If the notes folder's drive isn't mounted
+
+When a folder that held your notes goes missing or is left empty, ostrakon leaves it alone: sessions, `ostrakon jot` and the sync save nothing there and say so, and carry on once it's back. The same goes for the mirror folder. To start over in an empty folder, put any file in it.
+
 ## The hub and the phone app (optional)
 
 The hub is a single [Bun](https://bun.sh) file (`server/hub.ts`) that stores notes in SQLite. It only listens on the machine it runs on and needs a token for every request, so you choose how other devices reach it. We use Tailscale, the simplest option: `tailscale serve` gives it an HTTPS address only your devices can reach, and `install.sh` and `ostrakon pair` set it up for you.
@@ -212,7 +235,7 @@ make 2>&1 | tail -5 | ostrakon jot -      # save what comes in on stdin
 ```
 
 - **Where it goes:** this machine's notes folder, so it shows in your sessions here. If the mod has a hub set, the note goes to the hub at once and reaches your phone and other machines within seconds.
-- **Hub down?** The note stays here, and a session sends it to the hub later.
+- **Hub down?** The note stays here, and a session or the background sync sends it to the hub later.
 - **`--project` / `-p`** takes a project your notes already know, by name or key.
 - **`-`** reads the note from stdin and keeps its newlines. A note holds at most 64 KB; longer text is refused.
 - **No mod on this machine?** Set `OSTRAKON_HUB_URL` and `OSTRAKON_HUB_TOKEN`. If either is set, both are read from the environment.

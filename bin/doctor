@@ -68,6 +68,7 @@ folder = any(d and is_mod(d) for d in dirs.split(':'))
 market = bool(dict_or_empty(s.get('enabledPlugins')).get('ostrakon@ostrakon'))
 print('dirs\t' + dirs)
 print('envDir\t' + str(env.get('OSTRAKON_DIR', '')))
+print('envCache\t' + str(env.get('OSTRAKON_CACHE', '')))
 print('market\t' + ('1' if market else ''))
 print('folder\t' + ('1' if folder else ''))
 # A copy loaded from a folder reads `ostrakon`, then `ostrakon@inline`, and Claude Code then skips an
@@ -88,11 +89,13 @@ for key in ('notesDir', 'mirrorDir'):
     print(f'{key}\t{value}')
 EOF
 }
-dirs='' envDir='' market='' folder='' entry='' hubUrl='' hubToken='' notesDir='' mirrorDir='' invalid=''
+dirs='' envDir='' envCache='' market='' folder='' entry='' hubUrl='' hubToken='' notesDir='' mirrorDir='' invalid=''
 while IFS=$'\t' read -r key value; do
-  case $key in dirs | envDir | market | folder | entry | hubUrl | hubToken | notesDir | mirrorDir | invalid) printf -v "$key" '%s' "$value" ;; esac
+  case $key in dirs | envDir | envCache | market | folder | entry | hubUrl | hubToken | notesDir | mirrorDir | invalid) printf -v "$key" '%s' "$value" ;; esac
 done < <(settings)
 expand() { case $1 in '~') echo "$HOME" ;; '~/'*) echo "$HOME/${1#'~/'}" ;; *) echo "$1" ;; esac; }
+# The settings' value over the shell's, as the sessions see it.
+cache=$(expand "${envCache:-${OSTRAKON_CACHE:-$HOME/.cache/ostrakon}}")
 
 echo "== Claude Code"
 if has claude; then
@@ -217,7 +220,24 @@ echo "== notes"
 # settings' env goes over the shell's), else notesDir, else the default. Notes go in its notes/.
 root=$(expand "${envDir:-${OSTRAKON_DIR:-${notesDir:-$HOME/.local/share/ostrakon}}}")
 dir=${root%/}/notes
-if [ -d "$dir" ] && [ -w "$dir" ]; then ok "notes folder $dir ($(find "$dir" -maxdepth 1 -name '*.md' | wc -l | tr -d ' ') notes)"
+# Whether this machine has had notes in it, as the store remembers (~/.cache/ostrakon/seen-*.json).
+held_notes() { # folder
+  has python3 && python3 -I - "$cache" "$1" <<'EOF'
+import glob, json, os, sys
+for path in glob.glob(os.path.join(glob.escape(sys.argv[1]), 'seen-*.json')):
+    try:
+        memo = json.load(open(path))
+        if memo.get('dir') == sys.argv[2] and memo.get('isUsed') is True:
+            sys.exit(0)
+    except (OSError, ValueError, AttributeError):
+        pass
+sys.exit(1)
+EOF
+}
+is_away() { { [ ! -d "$1" ] || { [ -r "$1" ] && [ -z "$(ls -A "$1")" ]; }; } && held_notes "$1"; }
+if is_away "$dir"; then
+  bad "notes folder $dir held notes before and is now missing or empty, so nothing is saved there: is its drive mounted? To start over there, make the folder and put any file in it"
+elif [ -d "$dir" ] && [ -w "$dir" ]; then ok "notes folder $dir ($(find "$dir" -maxdepth 1 -name '*.md' | wc -l | tr -d ' ') notes)"
 elif [ -d "$dir" ]; then bad "notes folder $dir isn't writable"
 else
   # The mod makes it with mkdir -p: from the nearest folder that exists, which must be writable.
@@ -228,7 +248,10 @@ else
 fi
 if [ -n "$mirrorDir" ]; then
   mirror=$(expand "$mirrorDir")
-  if [ -d "$mirror" ]; then ok "mirror folder $mirror"
+  # The mod knows it by its real path.
+  if is_away "$(readlink -m -- "$mirror" 2>/dev/null || echo "$mirror")"; then
+    bad "mirror folder $mirror held notes before and is now missing or empty, so syncing with it is paused: is its drive mounted? To start over there, make the folder and put any file in it"
+  elif [ -d "$mirror" ]; then ok "mirror folder $mirror"
   else bad "mirror folder $mirror doesn't exist (the mod makes it only if its parent folder does)"; fi
 fi
 
@@ -270,6 +293,31 @@ else
       fi ;;
     *) bad "nothing answers at $base: is the hub running, and can this machine reach it (Tailscale connected, proxy up)?" ;;
   esac
+fi
+
+# The sync with no session (server/sync.ts), if it's set up here or has run: what it says itself.
+sync_unit=''
+if has systemctl && systemctl --user cat ostrakon-sync >/dev/null 2>&1; then sync_unit=1; fi
+if [ -n "$sync_unit" ] || compgen -G "$cache/sync-report-*.json" >/dev/null; then
+  echo "== sync with no session"
+  if ! has bun; then bad "bun not found; ostrakon sync needs it (https://bun.sh)"
+  else
+    said=$(bun --no-env-file --config=/dev/null "$ROOT/server/sync.ts" sync --status --lines 2>/dev/null)
+    [ -n "$said" ] || bad "ostrakon sync --status failed; run it to see why"
+    while IFS=$'\t' read -r mark line; do
+      case $mark in ok) ok "$line" ;; bad) bad "$line" ;; note) note "$line" ;; esac
+    done <<<"$said"
+    if [ -n "$sync_unit" ]; then
+      if ! systemctl --user is-active --quiet ostrakon-sync; then
+        note "the ostrakon-sync service is stopped: ostrakon sync --restart starts it, and journalctl --user -u ostrakon-sync says why it stopped"
+      elif [[ $said == *'has never run for this notes folder'* || $said == *"the sync isn't running"* ]]; then
+        bad "the ostrakon-sync service runs for another notes folder than this shell's: run $ROOT/install.sh --sync again"
+      fi
+      if has loginctl && [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; then
+        note "it stops when you log out; to keep it running: loginctl enable-linger $USER"
+      fi
+    fi
+  fi
 fi
 
 PROC=${OSTRAKON_PROC:-/proc}
@@ -595,7 +643,7 @@ if has bun; then
   bv=$(bun --version 2>/dev/null)
   if [ "$bv" = "$(tested bun)" ]; then ok "bun $bv"; else note "bun $bv; tested with $(tested bun)"; fi
 else
-  note "bun not found; only the hub, ostrakon pair, ostrakon jot and ostrakon scratch need it"
+  note "bun not found; only the hub, ostrakon pair, jot, sync and scratch need it"
 fi
 has git || bad "git not found; ostrakon update needs it"
 case :$PATH: in

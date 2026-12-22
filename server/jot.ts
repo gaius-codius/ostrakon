@@ -9,7 +9,7 @@
 // them the same way): settings.json in CLAUDE_CONFIG_DIR, else ~/.claude, from the plugin entry the
 // sessions read. OSTRAKON_HUB_URL and OSTRAKON_HUB_TOKEN go over the settings' hub.
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 
@@ -18,7 +18,7 @@ import { parseNote, serializeNote } from '../plugin/src/frontmatter'
 import { projectNamed, unknownProject } from '../plugin/src/harvest'
 import { mergeAll } from '../plugin/src/merge'
 import { labelOf, labelsOf } from '../plugin/src/model'
-import { randomTag } from '../plugin/src/store'
+import { AWAY_HELP, awayText, memoPathOf, randomTag, saysUsed, usedMemo } from '../plugin/src/store'
 import { ulid } from '../plugin/src/ulid'
 import { MAX_BYTES, TOO_LONG, isTooLong } from './cap'
 
@@ -42,7 +42,7 @@ export type JotDeps = {
   written?: () => void
 }
 
-type Settings = { envDir?: string; notesDir?: string; hubUrl?: string; hubToken?: string }
+export type Settings = { envDir?: string; envCache?: string; notesDir?: string; mirrorDir?: string; hubUrl?: string; hubToken?: string }
 
 // Trimmed, as the mod reads its hub options (register.tsx).
 const text = (value: unknown) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
@@ -93,7 +93,9 @@ export const settingsOf = (file: string, home: string, shellDirs?: string): Sett
   const entries = entriesOf(home, s, shellDirs).map(name => record(record(record(s.pluginConfigs)[name]).options))
   const hub = entries.find(options => text(options.hubUrl) !== undefined && text(options.hubToken) !== undefined)
   const notesDir = entries.map(options => path(options.notesDir)).find(value => value !== undefined)
-  return { envDir: path(record(s.env).OSTRAKON_DIR), notesDir, hubUrl: text(hub?.hubUrl), hubToken: text(hub?.hubToken) }
+  const mirrorDir = entries.map(options => text(options.mirrorDir)).find(value => value !== undefined)
+  const env = record(s.env)
+  return { envDir: path(env.OSTRAKON_DIR), envCache: path(env.OSTRAKON_CACHE), notesDir, mirrorDir, hubUrl: text(hub?.hubUrl), hubToken: text(hub?.hubToken) }
 }
 
 // Where Claude Code keeps its settings: CLAUDE_CONFIG_DIR when set, as the sessions here see it. Set
@@ -109,6 +111,30 @@ export const settingsFileOf = (home: string, env: JotDeps['env']) => {
 export const notesDirOf = (home: string, env: JotDeps['env'], settings: Settings) => {
   const chosen = settings.envDir || env.OSTRAKON_DIR || settings.notesDir || `${home}/.local/share/ostrakon`
   return `${chosen.replace(/^~(?=\/)/, home).replace(/\/+$/, '')}/notes`
+}
+
+// Why the notes folder can't be written now, as the store judges it (FolderAway): it held notes
+// before and is missing or empty (a drive not mounted). Undefined when it can.
+export const awayOf = (home: string, env: JotDeps['env'], settings: Settings, dir: string) => {
+  const isThere = existsSync(dir)
+  if (isThere && readdirSync(dir).length > 0) return undefined
+  const memo = memoPathOf({ home, cache: settings.envCache || env.OSTRAKON_CACHE }, dir)
+  if (!existsSync(memo)) return undefined
+  let text = ''
+  try {
+    text = readFileSync(memo, 'utf8')
+  } catch {}
+  return saysUsed(text, dir) ? awayText('notes folder', dir, isThere) : undefined
+}
+
+// Remembers that the folder has held notes, for a machine where only `ostrakon jot` has written there.
+// Never over a memory file that's there: that one is the sessions' (store.ts).
+const rememberUsed = (home: string, env: JotDeps['env'], settings: Settings, dir: string) => {
+  const memo = memoPathOf({ home, cache: settings.envCache || env.OSTRAKON_CACHE }, dir)
+  try {
+    mkdirSync(memo.replace(/\/[^/]+$/, ''), { recursive: true })
+    writeFileSync(memo, usedMemo(dir), { flag: 'wx' })
+  } catch {}
 }
 
 // The projects the notes here know, each as its newest live note has it. Copies of one note (a
@@ -299,9 +325,12 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
   // A temp file of its own, then one rename, as the store writes (SPEC §6.2); dot files aren't read as notes.
   const tmp = join(dir, `.${note.id}.${randomTag()}.tmp`)
   try {
+    const away = awayOf(deps.home, deps.env, settings, dir)
+    if (away !== undefined) return { out: [], err: [`ostrakon jot: not saved: ${away}`, AWAY_HELP], code: 1 }
     mkdirSync(dir, { recursive: true })
     writeFileSync(tmp, serializeNote(note))
     renameSync(tmp, join(dir, `${note.id}.md`))
+    rememberUsed(deps.home, deps.env, settings, dir)
   } catch (error) {
     // Best effort: with no folder (a file in its place) there's no temp file, and rm throws ENOTDIR.
     try {
@@ -332,7 +361,7 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
         ? "Sessions here use that token too: copy HUB_TOKEN from the hub's env file into hubToken."
         : 'A session here sends it with the hubToken in the settings, if the hub takes that one.'
       : sessionsHub
-        ? 'Claude Code sends it once a session runs here.'
+        ? 'A session or `ostrakon sync` here sends it later.'
         : settings.hubUrl
           ? `Sessions here send it to the mod's hub, not that one.`
           : `No session here uses that hub, so it stays only in ${dir}.`

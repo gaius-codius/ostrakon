@@ -8,6 +8,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Added
 
+- `ostrakon sync` keeps your notes in sync with the hub and the mirror folder while no Claude Code session runs. `./install.sh --sync` runs it as a systemd user service, `ostrakon sync --status` and `ostrakon doctor` say how it's doing, and `ostrakon update` restarts it (README, Sync with no session running).
 - `cmd | ostrakon jot -` saves what comes in on stdin as a note, newlines kept.
 - `ostrakon jot --selection` saves the text highlighted on the desktop and shows it in a notification. Bind it to a key (README, Save the highlighted text).
 - `ostrakon scratch` opens a plain-text page in the terminal to think on. It saves as you type, and on `ctrl+q` or when the window closes, and opens again where you left the cursor; `ctrl+g` shows the keys. A second window opens the page read-only. If the window holding it can't be confirmed running, the status line names the lock to remove. An edit from another editor reloads, or, if the page has unsaved changes too, is kept as `scratch.<time>.md` beside it. Linux and macOS; `ostrakon doctor` says whether it can run.
@@ -17,6 +18,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Changed
 
+- A notes folder or mirror folder that held notes and is now missing or empty (a drive not mounted) is left alone. Sessions and `ostrakon jot` save nothing there and say so, rather than making a new folder; before, a mirror's only note could be archived, or every note written onto the bare mount point. To start over in an empty folder, put any file in it.
 - `ostrakon jot` refuses a note over 64 KB.
 - The hub refuses a note over 64 KB, from sync, `/api/jot` and the phone. A note it already holds over the cap still syncs, but can't grow.
 - In the phone app, Save on a note over 64 KB keeps the text and says it's too long.
@@ -28,6 +30,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Fixed
 
+- While the notes folder is missing, the record of notes the hub refused is no longer dropped.
 - Two sessions started with different time zones (`TZ`) no longer take each other's note locks. Each lock now also records its owner's start time in UTC (SPEC §6.2).
 - A note the hub refused (over 64 KB) is no longer sent to it again at every session start or mod reload; it goes again once it changes, or with another hub.
 - An edit the hub refused is no longer lost when a newer copy of the note arrives (say the phone fixed a typo in the hub's older copy): the refused text is saved as a new note first, and the pane's footer says `edit kept as a new note`.

@@ -61,8 +61,10 @@ const goneIn = (saved: unknown): Record<string, Gone> =>
     ),
   ) as Record<string, Gone>
 
-// A mirror folder's store; `dir` is the folder as resolved (src/sync/folder.ts).
-export const createMirrorStore = (dir?: string) => {
+// A mirror folder's store; `dir` is the folder as resolved (src/sync/folder.ts). `guarded` names
+// the folder that pauses while it's away (store.ts). The Archive folder may come and go, but only
+// `within` a mirror that's there: that's checked before each write to it.
+export const createMirrorStore = (dir?: string, guarded?: string, within?: (io: StoreIO) => Promise<void>) => {
   // file → the note it held (and that revision's stamp), for files gone since last asked
   // (takeVanished). A file another note took over is keyed `<file>\0<old id>`.
   const vanished = new Map<string, { id: string; updated: string }>()
@@ -72,7 +74,7 @@ export const createMirrorStore = (dir?: string) => {
 
   const kit = storeKit(
     dir,
-    { notesFolder: '', lockSpace: 'mirror' },
+    { notesFolder: '', lockSpace: 'mirror', ...(guarded === undefined ? {} : { guarded }), ...(within === undefined ? {} : { within }) },
     {
       lost: (file, held, isTaken) => void vanished.set(isTaken ? `${file}\u0000${held.id}` : file, held),
       writeFirst: (io, note, lock) => writeNew(io, note, lock),
@@ -114,6 +116,7 @@ export const createMirrorStore = (dir?: string) => {
     for (const file of [...names, `${note.id}.md`]) {
       if (kit.isTaken(file) || (await io.exists(`${folder}/${file}`))) continue
       const tmp = `${folder}/.${note.id}.${randomTag()}.tmp`
+      await kit.stillHere(io)
       await io.write(tmp, text)
       if (!(await kit.owns(io, lock))) {
         await io.remove(tmp)
@@ -159,6 +162,7 @@ export const createMirrorStore = (dir?: string) => {
   const discard = async (io: StoreIO, file: string, captured: Note, why: string) => {
     const folder = kit.dirOf(io)
     const aside = `${folder}/${CONFLICTS}`
+    await kit.stillHere(io)
     if (!(await io.mkdirs(aside))) return false
     try {
       const away = `${aside}/${file.replace(/\.md$/, '')}.${randomTag()}.md`

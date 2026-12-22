@@ -23,18 +23,7 @@ export const engineOver = (on: On, dir: MemDir) => {
     dir.put(e.path, e.text)
     return { value: undefined }
   })
-  on('fs.list', ($, e) => ({
-    value: dir
-      .names(e.path)
-      .filter(name => !name.includes('/'))
-      .map(name => ({
-        name,
-        kind: 'file',
-        size: dir.get(`${e.path}/${name}`)?.length ?? 0,
-        mtimeMs: dir.files.get(`${e.path}/${name}`)?.mtimeMs ?? 0,
-        isLink: false,
-      })),
-  }))
+  on('fs.list', ($, e) => ({ value: dir.entries(e.path).map(entry => ({ ...entry, isLink: false })) }))
   on('fs.stat', async ($, e) => {
     try {
       const stat = await io.stat(e.path)

@@ -883,7 +883,7 @@ test('a refused send says why in the error tone, and stays', async () => {
 })
 
 test("the hub's message follows the save on the status line", async () => {
-  const hub = 'Only on this machine for now: the hub is unreachable. Claude Code sends it once a session runs here.'
+  const hub = 'Only on this machine for now: the hub is unreachable. A session or `ostrakon sync` here sends it later.'
   const { send } = sender({ kind: 'saved', saved: 'Saved.', hub })
   const { t, keys } = await open('call the plumber', { width: 120, send })
   keys.pressKey('s', { ctrl: true })

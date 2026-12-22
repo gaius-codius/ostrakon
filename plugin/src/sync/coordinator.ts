@@ -5,10 +5,10 @@
 
 import type { Note, NoteProblem, SyncState } from '../../types'
 import { createMirrorStore } from '../mirror'
-import { cacheDirOf } from '../store'
+import { FolderAway, cacheDirOf } from '../store'
 import type { Store, StoreIO } from '../store'
-import { createSync, hashOf } from './core'
-import type { Sync, SyncIO } from './core'
+import { SyncRefused, createSync, hashOf } from './core'
+import type { Sync, SyncAdapter, SyncIO } from './core'
 import { ARCHIVE_FOLDER, folderAdapter } from './folder'
 import type { MirrorIO } from './folder'
 import { hubAdapter } from './hub'
@@ -34,6 +34,8 @@ export type SyncHost = {
   after: (ms: number, fn: () => void) => void
   // Each sync's status (the mod's footer).
   setState: (name: SyncName, fn: (state: SyncState) => SyncState) => Promise<void>
+  // A pull or a push just ended: with the error, when it failed.
+  done?: (name: SyncName, error?: unknown) => void
   // A refusal worth a line in the load report; being offline isn't one.
   report: (where: SyncName, message: string) => void
   // Something went wrong that nothing could act on.
@@ -77,11 +79,46 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
   // session on the machine shares it.
   const cachePath = (io: StoreIO, syncing: Syncing) => `${cacheDirOf(cacheEnv(io))}/sync-${syncing.name}-${tagOf(syncing.target)}.json`
 
+  // The notes as last published. Not while the notes folder is away: a view with nothing in it (a
+  // process started meanwhile) would read as every note gone, and drop what the cache holds of them.
+  const local = async () => {
+    if (store().isAway()) throw new FolderAway('the notes folder is away')
+    return host.local()
+  }
+
+  // An adapter that waits while the notes folder is away, says so in its status, and tells the host
+  // how each call ended.
+  const whileHere = (name: SyncName, adapter: SyncAdapter): SyncAdapter => {
+    const check = async () => {
+      const [notes, io] = [store(), await host.storeIO()]
+      // Back again: read before anything is judged by what the view holds.
+      await (notes.isAway() ? notes.scan(io) : notes.checkHere(io)).catch(error => {
+        throw error instanceof FolderAway ? new SyncRefused(error.message.slice(0, 80)) : error
+      })
+    }
+    const said = async <T>(work: () => Promise<T>) => {
+      try {
+        await check()
+        const result = await work()
+        host.done?.(name)
+        return result
+      } catch (error) {
+        host.done?.(name, error)
+        throw error
+      }
+    }
+    return {
+      name: adapter.name,
+      pull: (cursor, waitS) => said(() => adapter.pull(cursor, waitS)),
+      push: notes => said(() => adapter.push(notes)),
+    }
+  }
+
   const syncIO = (syncing: Syncing): SyncIO => ({
-    local: host.local,
+    local,
     current: async () => {
       await store().scan(await host.storeIO())
-      return host.local()
+      return local()
     },
     // A local revision any sync holds refused is kept as a new note before a newer copy replaces it,
     // whichever sync brought that copy, and whichever session saw the refusal (#190).
@@ -153,22 +190,23 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
     isRunning = true
     syncs = []
     const { hubUrl, hubToken, mirrorDir } = options()
-    if (hubUrl !== '') syncs.push({ name: 'hub', target: hubUrl, sync: createSync(hubAdapter(host.fetch, hubUrl, hubToken)) })
+    if (hubUrl !== '') syncs.push({ name: 'hub', target: hubUrl, sync: createSync(whileHere('hub', hubAdapter(host.fetch, hubUrl, hubToken))) })
     if (mirrorDir !== '') {
       const home = (await host.storeIO()).env.home
       // One name per folder however it's spelled (symlinks, `..`): its locks and memory go by it.
       const dir = await resolvePath(mirrorDir, home, host.realpath)
-      mirror.live = createMirrorStore(dir)
-      mirror.archive = createMirrorStore(`${dir}/${ARCHIVE_FOLDER}`)
+      mirror.live = createMirrorStore(dir, 'mirror folder')
+      const { live } = mirror
+      mirror.archive = createMirrorStore(`${dir}/${ARCHIVE_FOLDER}`, undefined, io => live.stillHere(io))
       const adapter = folderAdapter(
         mirror.live,
         mirror.archive,
         () => mirrorIO('live'),
         () => mirrorIO('archive'),
         async () => resolvePath(`${store().root(await host.storeIO())}/notes`, home, host.realpath),
-        async id => (await host.local())[id],
+        async id => (await local())[id],
       )
-      syncs.push({ name: 'mirror', target: mirrorDir, sync: createSync(adapter) })
+      syncs.push({ name: 'mirror', target: mirrorDir, sync: createSync(whileHere('mirror', adapter)) })
     }
     for (const syncing of syncs) {
       void host.setState(syncing.name, state => ({ ...state, isOn: true }))

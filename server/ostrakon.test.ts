@@ -117,3 +117,36 @@ test("ostrakon jot doesn't load a bunfig.toml from the folder it runs from", () 
   expect(run.stdout.toString()).toBe('Saved.\n')
   expect(existsSync(join(cwd, 'marker'))).toBe(false)
 })
+
+// `install.sh --sync` in a home of its own, with a stub systemctl that writes down what it was asked.
+const install = (env: Record<string, string> = {}, isActive = true, config?: string) => {
+  const home = mkdtempSync(join(tmpdir(), 'ostrakon-test-'))
+  dirs.push(home)
+  mkdirSync(join(home, 'stubs'))
+  writeFileSync(join(home, 'stubs/systemctl'), `#!/usr/bin/env bash\necho "$*" >> "$HOME/calls"\ncase "$*" in *is-active*) exit ${isActive ? 0 : 3} ;; esac\n`)
+  chmodSync(join(home, 'stubs/systemctl'), 0o755)
+  const run = Bun.spawnSync(['bash', join(import.meta.dir, '../install.sh'), '--sync', '--no-keys', '--no-update-check'], {
+    cwd: home,
+    env: {
+      HOME: home,
+      PATH: `${join(home, 'stubs')}:${process.env.PATH ?? ''}`,
+      ...(config === undefined ? {} : { CLAUDE_CONFIG_DIR: join(home, config) }),
+      ...env,
+    },
+  })
+  const calls = readFileSync(join(home, 'calls'), 'utf8').trim().split('\n')
+  return { home, out: run.stdout.toString(), calls, env: readFileSync(join(home, '.config/ostrakon-sync/env'), 'utf8') }
+}
+
+test('install.sh --sync enables and starts the unit, and gives it where this shell says things are, never a token', () => {
+  const made = install({ OSTRAKON_DIR: '/mnt/my "own"\\notes', OSTRAKON_HUB_TOKEN: 'secret' }, true, 'claude-x')
+  expect(made.env.split('\n').slice(1)).toEqual([`CLAUDE_CONFIG_DIR="${made.home}/claude-x"`, 'OSTRAKON_DIR="/mnt/my \\"own\\"\\\\notes"', ''])
+  expect(existsSync(join(made.home, '.config/systemd/user/ostrakon-sync.service'))).toBe(true)
+  expect(made.calls).toEqual(['--user daemon-reload', '--user enable ostrakon-sync', '--user restart ostrakon-sync', '--user is-active --quiet ostrakon-sync'])
+  expect(made.out).toContain('ostrakon-sync is running')
+  expect(made.out).not.toContain('== hub')
+})
+
+test('install.sh --sync says when the unit stopped at once', () => {
+  expect(install({}, false).out).toContain("! ostrakon-sync isn't running: ostrakon sync --status")
+})

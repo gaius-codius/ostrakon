@@ -16,6 +16,7 @@ export class MemDir {
   writeGate: Promise<void> | undefined // fs.write waits for it: a slow disk
   failWrites = false // fs.write refuses (a full disk, a read-only mount)
   holdWrite: ((path: string) => Promise<void> | undefined) | undefined // fs.write waits for what it returns: one slow file
+  holdMoves: Promise<void> | undefined // renames in the notes folder wait for it
   failMovesTo = new Set<string>() // mv onto these exits 1, leaving the source (a mount gone read-only)
   git: ((argv: readonly string[], env: Record<string, string>) => { exitCode: number; stdout: string }) | undefined // answers `git`; unset, git isn't there
   clock = 1_760_000_000_000
@@ -35,6 +36,19 @@ export class MemDir {
 
   names(dir: string) {
     return [...this.files.keys()].filter(path => path.startsWith(`${dir}/`)).map(path => path.slice(dir.length + 1))
+  }
+
+  // A folder's own entries, as the engine lists them: its files, and the folders in it.
+  entries(path: string) {
+    const files = this.names(path)
+      .filter(name => !name.includes('/'))
+      .map(name => {
+        const file = this.files.get(`${path}/${name}`)
+        return { name, kind: 'file' as const, size: file?.text.length ?? 0, mtimeMs: file?.mtimeMs ?? 0 }
+      })
+    const made = [...this.dirs.keys()].filter(dir => dir.startsWith(`${path}/`)).map(dir => dir.slice(path.length + 1))
+    const folders = new Set([...this.names(path).filter(name => name.includes('/')), ...made].map(name => name.replace(/\/.*$/, '')))
+    return [...files, ...[...folders].map(name => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0 }))]
   }
 }
 
@@ -58,13 +72,7 @@ export const memIO = (dir: MemDir, options: { root?: string; host?: string; pid?
     list: async path => {
       // Like the engine's $.fs.list: a folder that doesn't exist is an error, not an empty list.
       if (dir.names(path).length === 0 && !dir.dirs.has(path)) throw new Error(`ENOENT: scandir '${path}'`)
-      return dir
-        .names(path)
-        .filter(name => !name.includes('/'))
-        .map(name => {
-          const file = dir.files.get(`${path}/${name}`)
-          return { name, kind: 'file', size: file?.text.length ?? 0, mtimeMs: file?.mtimeMs ?? 0 }
-        })
+      return dir.entries(path)
     },
     exists: async path => dir.files.has(path) || dir.dirs.has(path) || dir.names(path).length > 0,
     stat: async path => {
@@ -75,6 +83,7 @@ export const memIO = (dir: MemDir, options: { root?: string; host?: string; pid?
       return { size: file.text.length, mtimeMs: file.mtimeMs }
     },
     move: async (from, to) => {
+      if (to.startsWith('/data/ostrakon/notes/')) await dir.holdMoves
       const made = dir.dirs.get(from)
       if (made !== undefined) {
         if (dir.dirs.has(to)) return { exitCode: 1, stderr: 'exists' }

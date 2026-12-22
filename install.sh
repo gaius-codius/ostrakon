@@ -2,6 +2,7 @@
 # Installs ostrakon from this checkout. Safe to run again; it skips what is already done.
 #   ./install.sh         the mod (in every Claude Code session) and the `ostrakon` command
 #   ./install.sh --hub   also the hub: a token, the systemd user unit, started now and at login
+#   ./install.sh --sync  also the sync: a systemd user unit that keeps notes in sync with no session running
 #   --keys / --no-keys   add the README's keybindings without asking, or skip them (default: ask)
 #   --update-check / --no-update-check
 #                        turn the daily check for new releases on or off without asking (default: ask once)
@@ -18,18 +19,20 @@ else CONFIG_DIR=$CLAUDE_CONFIG_DIR; fi
 SETTINGS=$CONFIG_DIR/settings.json
 ENV_FILE=$HOME/.config/ostrakon-hub/env
 UNIT_DIR=$HOME/.config/systemd/user
+SYNC_ENV=$HOME/.config/ostrakon-sync/env
 KEYS_FILE=$CONFIG_DIR/keybindings.json
 
-want_hub=0 want_release=0 want_keys=ask want_check=ask rest=()
+want_hub=0 want_sync=0 want_release=0 want_keys=ask want_check=ask rest=()
 for arg in "$@"; do
   case $arg in
     --hub) want_hub=1; rest+=("$arg") ;;
+    --sync) want_sync=1; rest+=("$arg") ;;
     --release) want_release=1 ;;
     --keys) want_keys=yes; rest+=("$arg") ;;
     --no-keys) want_keys=no; rest+=("$arg") ;;
     --update-check) want_check=yes; rest+=("$arg") ;;
     --no-update-check) want_check=no; rest+=("$arg") ;;
-    -h | --help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install.sh: unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -214,7 +217,37 @@ fi
 case ":$PATH:" in *":$BIN:"*) ;; *) say "! $BIN isn't on your PATH; add it to use \`ostrakon\`" ;; esac
 has bun || say "! bun not found: the command and the hub need it (https://bun.sh)"
 
-[ $want_hub = 1 ] || { say "done. Restart Claude Code to load the mod. For the hub: ./install.sh --hub"; exit 0; }
+# The sync with no session (server/ostrakon-sync.service).
+if [ $want_sync = 1 ]; then
+  say "== sync"
+  has bun || { say "! the sync needs bun"; exit 1; }
+  has systemctl || { say "! no systemctl: run the sync yourself with \`ostrakon sync\`"; exit 1; }
+  # What the unit can't see: where this shell says the settings, the mod and the notes are.
+  mkdir -p "$(dirname "$SYNC_ENV")" "$UNIT_DIR"
+  {
+    echo "# Written by ./install.sh --sync from the shell it ran in; run it again after a change."
+    for name in CLAUDE_CONFIG_DIR CLAUDE_CODE_PLUGIN_DIRS OSTRAKON_DIR OSTRAKON_CACHE; do
+      [ -n "${!name+set}" ] || continue
+      value=${!name}
+      [ $name != CLAUDE_CONFIG_DIR ] || value=$CONFIG_DIR
+      # The unit starts in another folder than this one.
+      case $name:$value in CLAUDE_CODE_PLUGIN_DIRS:* | *:/* | *:'~'* | *:) ;; *) value=$PWD/$value ;; esac
+      # As systemd reads a quoted value: a backslash before each \ and ".
+      printf '%s="%s"\n' "$name" "$(printf '%s' "$value" | sed 's/[\\"]/\\&/g')"
+    done
+  } > "$SYNC_ENV"
+  ln -sfn "$ROOT/server/ostrakon-sync.service" "$UNIT_DIR/ostrakon-sync.service"
+  systemctl --user daemon-reload
+  systemctl --user enable ostrakon-sync >/dev/null 2>&1 || say "! couldn't enable ostrakon-sync, so it won't start at login: systemctl --user enable ostrakon-sync says why"
+  systemctl --user restart ostrakon-sync || true
+  # It stops within a moment when nothing is set to sync, or one already runs.
+  sleep 2
+  if systemctl --user is-active --quiet ostrakon-sync; then say "ostrakon-sync is running"
+  else say "! ostrakon-sync isn't running: ostrakon sync --status, or journalctl --user -u ostrakon-sync"; fi
+  [ $want_hub = 1 ] || say "To keep it running while logged out: loginctl enable-linger \"\$USER\""
+fi
+
+[ $want_hub = 1 ] || { say "done. Restart Claude Code to load the mod. For the hub: ./install.sh --hub. To sync with no session running: ./install.sh --sync"; exit 0; }
 
 say "== hub"
 has bun || { say "! the hub needs bun"; exit 1; }

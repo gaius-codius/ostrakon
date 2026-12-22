@@ -243,7 +243,7 @@ export const createSync = (adapter: SyncAdapter) => {
     const queued = dirty.length
     // Nothing left to send (a pull brought the same revisions, or only refused notes are left):
     // an old push error is moot.
-    if (dirty.every(note => refusalOf(note) !== undefined)) {
+    if (local !== undefined && dirty.every(note => refusalOf(note) !== undefined)) {
       pushProblem = ''
       pushFailures = 0
       isRetryScheduled = false
@@ -314,7 +314,7 @@ export const createSync = (adapter: SyncAdapter) => {
       // Called off when the queue emptied meanwhile; a later failure arms its own.
       if (mine !== retryGeneration) return
       isRetryScheduled = false
-      void push(io)
+      push(io).catch(error => io.warn(`push: ${String(error)}`))
     })
   }
 
@@ -330,7 +330,12 @@ export const createSync = (adapter: SyncAdapter) => {
     try {
       do {
         isPushAgain = false
-        const dirty = dirtyOf(await io.local())
+        // The notes can't be read now (their folder is away): what's waiting goes once they can.
+        const local = await io.local().catch(error => {
+          retryPush(io)
+          throw error
+        })
+        const dirty = dirtyOf(local)
         // A refusal goes once its revision is no longer the local one waiting to be sent.
         for (const [id, refusal] of refused) {
           if (!dirty.some(note => note.id === id && fingerprint(note) === refusal.fingerprint)) refused.delete(id)
@@ -360,6 +365,9 @@ export const createSync = (adapter: SyncAdapter) => {
                 const note = batch.find(sent => sent.id === id)
                 if (note) refused.set(id, { fingerprint: fingerprint(note), hub, held: held.get(id), reason })
               }
+              // On disk before anything else: a copy another process takes in, or this one's end,
+              // mustn't find the refusal unsaid (#44).
+              if (rejected.size > 0) await save(io)
               // Taken this time: an old refusal of the note is over.
               for (const note of batch) if (!rejected.has(note.id) && refused.get(note.id)?.fingerprint === fingerprint(note)) refused.delete(note.id)
               await take(io, answer.notes)

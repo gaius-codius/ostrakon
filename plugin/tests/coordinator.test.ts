@@ -131,3 +131,212 @@ describe('sync coordinator', () => {
     expect(await resolvePath('~', '/home/me', async () => Promise.reject(new Error('no realpath')))).toBe('/home/me')
   })
 })
+
+// A notes folder this machine used, gone (a drive not mounted), and back (#44).
+describe('a notes folder that is away', () => {
+  const NOTES = '/data/ostrakon/notes'
+  const options = { hubUrl: 'http://hub', hubToken: 't' }
+  const cacheOf = (dir: MemDir) => {
+    const name = dir.names(CACHE).find(file => file.startsWith('sync-hub-') && file.endsWith('.json'))
+    return JSON.parse(dir.get(`${CACHE}/${name}`) ?? '{}') as { kept?: Record<string, string>; refused?: Record<string, unknown> }
+  }
+  // Takes the notes folder away; resolves what puts it back.
+  const unmount = (dir: MemDir) => {
+    const held = [...dir.files].filter(([path]) => path.startsWith(`${NOTES}/`))
+    for (const [path] of held) dir.files.delete(path)
+    return () => {
+      for (const [path, file] of held) dir.files.set(path, file)
+    }
+  }
+  // The hub refuses one note, for its text.
+  const refusing =
+    (hub: ReturnType<typeof fakeHub>): Fetch =>
+    async (url, init) => {
+      if (init.method !== 'POST') return hub.fetch(url, init)
+      const sent = (JSON.parse(init.body ?? '{}') as { notes: Note[] }).notes
+      const no = sent.filter(note => note.text === 'too long')
+      const answer = await hub.fetch(url, { ...init, body: JSON.stringify({ notes: sent.filter(note => note.text !== 'too long') }) })
+      return { ...answer, text: JSON.stringify({ ...JSON.parse(answer.text), rejected: no.map(({ id }) => ({ id, reason: 'too long' })) }) }
+    }
+
+  for (const [how, isBare] of [
+    ['missing', false],
+    ['empty (a bare mount point)', true],
+  ] as const) {
+    test(`${how}: a process started meanwhile makes nothing there, archives nothing and keeps the refusals, then carries on`, async () => {
+      const dir = new MemDir()
+      const hub = fakeHub()
+      const first = session(memIO(dir), options, refusing(hub))
+      const io = memIO(dir)
+      await first.store.loadAll(io)
+      const refused = await first.store.create(io, { text: 'too long', by: 'you', project: CC })
+      const before = session(io, options, refusing(hub))
+      await before.store.loadAll(io)
+      await before.sync.start()
+      await before.tick()
+      expect(Object.keys(cacheOf(dir).refused ?? {})).toEqual([refused.id])
+
+      const mount = unmount(dir)
+      if (isBare) dir.dirs.set(NOTES, 0)
+      const late = memIO(dir)
+      const after = session(late, options, refusing(hub))
+      await expect(after.store.loadAll(late)).rejects.toThrow(isBare ? 'notes folder empty' : 'notes folder missing')
+      const elsewhere = { ...refused, id: '01JA7K2M3Q9X4ZB6C8D0EFGH01', text: 'from the phone' }
+      hub.notes.set(elsewhere.id, elsewhere)
+      await after.sync.start()
+      await after.tick()
+      expect(dir.names(NOTES)).toEqual([])
+      expect(after.states.hub.problem).toContain(isBare ? 'notes folder empty' : 'notes folder missing')
+      expect(Object.keys(cacheOf(dir).refused ?? {})).toEqual([refused.id])
+      await expect(after.store.create(late, { text: 'new', by: 'you', project: CC })).rejects.toThrow('notes folder')
+      expect(dir.names(NOTES)).toEqual([])
+
+      mount()
+      await after.tick()
+      expect(dir.get(`${NOTES}/${refused.id}.md`)).toContain('too long')
+      expect(dir.get(`${NOTES}/${elsewhere.id}.md`)).toContain('from the phone')
+      expect(after.states.hub).toMatchObject({ isOnline: true })
+    })
+  }
+
+  test('gone under a running session: its view stays, and nothing is written there until it’s back', async () => {
+    const dir = new MemDir()
+    const hub = fakeHub()
+    const io = memIO(dir)
+    const s = session(io, options, hub.fetch)
+    await s.store.loadAll(io)
+    const note = await s.store.create(io, { text: 'mine', by: 'you', project: CC })
+    await s.sync.start()
+    await s.tick()
+    const mount = unmount(dir)
+    hub.notes.set('01JA7K2M3Q9X4ZB6C8D0EFGH02', { ...note, id: '01JA7K2M3Q9X4ZB6C8D0EFGH02', text: 'later' })
+    await expect(s.store.scan(io)).rejects.toThrow('notes folder missing')
+    await s.tick()
+    expect(Object.keys(io.view)).toEqual([note.id])
+    expect(dir.names(NOTES)).toEqual([])
+    mount()
+    await s.tick()
+    expect(
+      Object.values(io.view)
+        .map(n => n.text)
+        .sort(),
+    ).toEqual(['later', 'mine'])
+  })
+
+  test('a note written just before the folder went is sent once it’s back, though the hub never stopped answering', async () => {
+    const dir = new MemDir()
+    const hub = fakeHub()
+    const io = memIO(dir)
+    let pulls = 0
+    // The second pull is a long poll that stays out.
+    const fetch: Fetch = (url, init) => (init.method !== 'POST' && ++pulls > 1 ? new Promise(() => {}) : hub.fetch(url, init))
+    const s = session(io, options, fetch)
+    await s.store.loadAll(io)
+    await s.sync.start()
+    await s.tick()
+    await s.store.create(io, { text: 'just in time', by: 'you', project: CC })
+    s.sync.schedulePush()
+    const mount = unmount(dir)
+    await expect(s.store.scan(io)).rejects.toThrow('notes folder missing')
+    await s.tick(1)
+    expect(hub.notes.size).toBe(0)
+    mount()
+    await s.store.scan(io)
+    await s.tick()
+    expect([...hub.notes.values()].map(note => note.text)).toEqual(['just in time'])
+  })
+
+  test('a file deleted in the mirror while the notes folder is away archives its note once it’s back, and an edit beside it isn’t missed', async () => {
+    const dir = new MemDir()
+    dir.put('/mnt/vault/board.canvas', '{}')
+    const io = memIO(dir)
+    const s = session(io, { mirrorDir: '/mnt/vault' }, fakeHub().fetch)
+    await s.store.loadAll(io)
+    for (const text of ['one', 'two', 'three']) await s.store.create(io, { text, by: 'you', project: CC })
+    await s.sync.start()
+    await s.tick()
+    dir.files.delete('/mnt/vault/one.md')
+    // Seen going, and due, inside one long look at the mirror that began before the folder went.
+    const { sleep } = io
+    let mount = () => {}
+    let slept = 0
+    io.sleep = async ms => {
+      dir.clock += ms
+      if (ms === 2000 && ++slept === 2) {
+        mount = unmount(dir)
+        await s.store.scan(io).catch(() => undefined)
+        // An edit seen in the very look that finds the deletion due.
+        dir.put('/mnt/vault/two.md', (dir.get('/mnt/vault/two.md') ?? '').replace(/two\s*$/, 'two, edited\n'))
+      }
+      return sleep(ms)
+    }
+    await s.tick()
+    io.sleep = sleep
+    expect(slept).toBeGreaterThan(1)
+    mount()
+    await s.tick(60)
+    expect(Object.values(io.view).map(note => `${note.text} ${note.status}`)).toContain('one archived')
+    expect(Object.values(io.view).map(note => note.text.trim())).toContain('two, edited')
+  })
+
+  test('a mirror that only ever held archived notes isn’t made again when its drive goes', async () => {
+    const dir = new MemDir()
+    dir.put('/mnt/.keep', '')
+    const io = memIO(dir)
+    const s = session(io, { mirrorDir: '/mnt/vault' }, fakeHub().fetch)
+    await s.store.loadAll(io)
+    await s.store.create(io, { text: 'done', by: 'you', project: CC, status: 'archived' })
+    await s.sync.start()
+    await s.tick()
+    expect(dir.names('/mnt/vault/Archive')).toEqual(['done.md'])
+    for (const path of [...dir.files.keys()]) if (path.startsWith('/mnt/vault/')) dir.files.delete(path)
+    for (const path of [...dir.dirs.keys()]) if (path.startsWith('/mnt/vault')) dir.dirs.delete(path)
+    // The same session, and one started since.
+    const later = session(memIO(dir), { mirrorDir: '/mnt/vault' }, fakeHub().fetch)
+    await later.store.loadAll(io)
+    await later.sync.start()
+    for (const each of [s, later]) {
+      await each.tick()
+      expect(each.states.mirror.problem).toContain('mirror folder missing')
+    }
+    expect([...dir.files.keys()].filter(path => path.startsWith('/mnt/vault'))).toEqual([])
+  })
+
+  test('a folder never used is made as before', async () => {
+    const dir = new MemDir()
+    const io = memIO(dir)
+    const hub = fakeHub()
+    const seeded = { ...(await createStore().create(memIO(new MemDir()), { text: 'first here', by: 'you', project: CC })) }
+    hub.notes.set(seeded.id, seeded)
+    const s = session(io, options, hub.fetch)
+    await s.store.loadAll(io)
+    await s.sync.start()
+    await s.tick()
+    expect(dir.get(`${NOTES}/${seeded.id}.md`)).toContain('first here')
+  })
+})
+
+test('a refusal is on disk before the push that got it is done (#44)', async () => {
+  const dir = new MemDir()
+  const io = memIO(dir)
+  const store = createStore()
+  await store.loadAll(io)
+  const note = await store.create(io, { text: 'refused', by: 'you', project: CC })
+  await store.create(io, { text: 'taken', by: 'you', project: CC })
+  const fetch: Fetch = async (_url, init) => {
+    if (init.method !== 'POST') return { status: 200, ok: true, text: JSON.stringify({ notes: [], cursor: '0', hub: 'h1' }) }
+    const sent = (JSON.parse(init.body ?? '{}') as { notes: Note[] }).notes
+    // The hub's own newer copy of the other note, whose write here never ends (the process dies in it).
+    const newer = sent
+      .filter(({ id }) => id !== note.id)
+      .map(sent => ({ ...sent, text: 'newer', updated: new Date(Date.parse(sent.updated) + 60_000).toISOString() }))
+    dir.holdMoves = new Promise(() => {})
+    return { status: 200, ok: true, text: JSON.stringify({ notes: newer, hub: 'h1', rejected: [{ id: note.id, reason: 'no' }] }) }
+  }
+  const s = session(io, { hubUrl: 'http://hub', hubToken: 't' }, fetch)
+  await s.store.loadAll(io)
+  await s.sync.start()
+  await s.tick()
+  const name = dir.names(CACHE).find(file => file.startsWith('sync-hub-') && file.endsWith('.json'))
+  expect(Object.keys((JSON.parse(dir.get(`${CACHE}/${name}`) ?? '{}') as { refused?: object }).refused ?? {})).toEqual([note.id])
+})

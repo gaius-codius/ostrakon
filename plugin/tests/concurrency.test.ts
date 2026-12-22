@@ -822,6 +822,21 @@ describe('lock owners across time zones and versions (#210)', () => {
     expect(await changed(store, io, id)).toBe('saved')
   })
 
+  // Killed between making `owner` and filling it, or partway through.
+  for (const [how, cut] of [
+    ['empty', ''],
+    ['cut short', 'tok 7 Mon-Dec'],
+  ] as const) {
+    test(`an owner left ${how} by a kill never keeps a dead process’s lock, nor frees a live one’s`, async () => {
+      const { dir, io, store, id } = await setUp()
+      dir.running.set(7, { started: 'x', utc: 'U7' })
+      plant(dir, id, cut, 'ostrakon-lock 2\ntok 7 U7\n')
+      expect(await changed(store, io, id)).not.toBe('saved')
+      dir.running.delete(7)
+      expect(await changed(store, io, id)).toBe('saved')
+    })
+  }
+
   test('a lock this version takes names its owner in both files, and leaves nothing when released', async () => {
     const { dir, io, store, id } = await setUp()
     let seen: { owner?: string; v2?: string } = {}
