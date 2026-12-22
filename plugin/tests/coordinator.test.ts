@@ -469,3 +469,76 @@ test('a mirror edit taken in by a session that never saw the mirror hold the tex
   await b.store.scan(ioB)
   expect(Object.values(ioB.view).map(({ text }) => text.trim())).toEqual(['far too long, edited'])
 })
+
+describe('text the hub may not hold, through the coordinator (#214)', () => {
+  const LONG = 'far too long for it'
+  // Two sessions on one folder, with a hub that takes at most ten characters. `hold` keeps the
+  // answer to a push back.
+  const setUp = async () => {
+    const dir = new MemDir()
+    dir.running.set(1, 'a').set(2, 'b')
+    const held = new Map<string, Note>()
+    const state: { seq: number; hold?: Promise<void> } = { seq: 0 }
+    const fetch: Fetch = async (_url, init) => {
+      if (init.method !== 'POST') return { status: 200, ok: true, text: JSON.stringify({ notes: [...held.values()], cursor: String(state.seq), hub: 'h1' }) }
+      const sent = (JSON.parse(init.body ?? '{}') as { notes: Note[] }).notes
+      const taken = sent.filter(note => note.text.length <= 10)
+      for (const note of taken) held.set(note.id, note)
+      if (state.hold) await state.hold
+      const rejected = sent.filter(note => !taken.includes(note)).map(({ id }) => ({ id, reason: 'too long' }))
+      return { status: 200, ok: true, text: JSON.stringify({ notes: taken, hub: 'h1', rejected }) }
+    }
+    const [io, ioB] = [memIO(dir, { pid: 1 }), memIO(dir, { pid: 2 })]
+    const [a, b] = [session(io, { hubUrl: 'http://hub', hubToken: 't' }, fetch), session(ioB, { hubUrl: 'http://hub', hubToken: 't' }, fetch)]
+    await a.store.loadAll(io)
+    const note = await a.store.create(io, { text: 'short', by: 'you', project: CC })
+    await b.store.loadAll(ioB)
+    for (const s of [a, b]) {
+      await s.sync.start()
+      await s.tick()
+    }
+    const edit = async (text: string) => {
+      dir.tick()
+      await a.store.change(io, note.id, now => ({ ...now, text }))
+    }
+    const phone = () => {
+      held.set(note.id, { ...note, text: 'phone', updated: new Date(dir.clock + 60_000).toISOString(), origin: 'iphone' })
+      state.seq += 1
+    }
+    const texts = async (store: typeof a.store, view: MemIO) => {
+      await store.scan(view)
+      return Object.values(view.view)
+        .map(({ text }) => text)
+        .sort()
+    }
+    return { a, b, io, ioB, state, edit, phone, texts }
+  }
+
+  test('an edit on top of refused text, not yet sent, is kept', async () => {
+    const { a, io, edit, phone, texts } = await setUp()
+    await edit(LONG)
+    a.sync.schedulePush()
+    await a.tick()
+    expect(a.states.hub.problem).toContain('too long')
+    await edit(`${LONG}, more`)
+    phone()
+    await a.tick()
+    expect(await texts(a.store, io)).toEqual([`${LONG}, more`, 'phone'])
+  })
+
+  test('text whose answer is still out when another session takes a newer copy in is kept', async () => {
+    const { a, b, ioB, state, edit, phone, texts } = await setUp()
+    await edit(LONG)
+    let answer = () => {}
+    state.hold = new Promise(resolve => (answer = resolve))
+    a.sync.schedulePush()
+    await a.tick(5)
+    await b.store.scan(ioB)
+    phone()
+    await b.tick()
+    expect(await texts(b.store, ioB)).toEqual([LONG, 'phone'])
+    answer()
+    await a.tick()
+    expect(await texts(b.store, ioB)).toEqual([LONG, 'phone'])
+  })
+})
