@@ -37,7 +37,8 @@ export type SyncIO = {
   // Which revisions the other side holds, kept between sessions (machine-local), so the queue
   // count is right before the first pull. Several sessions share it.
   load: () => Promise<string | undefined>
-  save: (text: string) => Promise<void>
+  // `isHeld` is asked right before the file is replaced (`exclusive`).
+  save: (text: string, isHeld: () => Promise<boolean>) => Promise<void>
   // Runs `work` while no other session on this machine saves the same cache: each save reads what
   // the others wrote and writes it back with its own, so two at once would lose one's (#206).
   // `isHeld` says whether the turn is still this session's: one that stalled can lose it.
@@ -211,8 +212,7 @@ export const createSync = (adapter: SyncAdapter) => {
         const local = await io.current().catch(() => undefined)
         adopt(disk, local)
         prune(local)
-        if (!(await isHeld())) throw new Error('another session took over the cache meanwhile; saving it next round')
-        await io.save(JSON.stringify({ hub, known: merged, refused: Object.fromEntries(refused), kept: Object.fromEntries(kept) }))
+        await io.save(JSON.stringify({ hub, known: merged, refused: Object.fromEntries(refused), kept: Object.fromEntries(kept) }), isHeld)
       })
     } catch (error) {
       io.warn(`sync cache: ${String(error)}`)

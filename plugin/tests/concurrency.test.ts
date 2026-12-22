@@ -1042,42 +1042,53 @@ describe('lock owners in other process namespaces (#216)', () => {
     await Promise.all(both)
   })
 
-  test('a lock that changes hands while it’s being cleared goes back to its new owner', async () => {
+  test('an owner whose lock is cleared as it takes it is refused, never half in', async () => {
     const { dir, io, store, id, path } = await setUp('a')
     hold(dir, path, HELD.host)
     dir.clock += 61_000
+    // Another session outside, about to write under a lock it takes just before this one moves it.
+    const other = memIO(dir, { pid: 7, space: 'host' })
+    const theirs = createStore()
+    await theirs.loadAll(other)
+    let writing: Promise<string> | undefined
+    let goOn = () => {}
+    const cleared = new Promise<void>(resolve => (goOn = resolve))
+    const { write } = other
+    other.write = async (file, text) => {
+      if (file.endsWith('.tmp')) await cleared
+      await write(file, text)
+    }
     const move = io.move
     io.move = async (from, to) => {
-      // The old owner lets go and another takes the lock, just before this session moves it.
-      if (from === path && to.includes('.abandoned-') && dir.get(`${path}/owner`) === HELD.host[0]) {
+      if (from === path && to.includes('.abandoned-') && !writing) {
+        for (const file of ['owner', 'owner.v2']) dir.files.delete(`${path}/${file}`)
         dir.dirs.delete(path)
-        hold(dir, path, ['new 7 L7\n', 'ostrakon-lock 3\nnew 7 U7 host\n'])
+        writing = theirs
+          .change(other, id, note => ({ ...note, text: 'theirs' }))
+          .then(
+            () => 'saved',
+            (e: Error) => e.message,
+          )
+        await settle()
+        expect(dir.get(`${path}/owner`)).toContain(' 7 L7')
       }
       return move(from, to)
     }
-    expect(await changed(store, io, id)).toContain('being changed')
-    expect(dir.get(`${path}/owner`)).toBe('new 7 L7\n')
-    expect(locksIn(dir).filter(name => name.includes('.abandoned-') || name.includes('.recovering-'))).toEqual([])
+    expect(await changed(store, io, id)).toBe('saved')
+    goOn()
+    expect(await writing).toContain('taken over')
+    expect(onDisk(dir, id).text).toBe('changed')
+    expect(locksIn(dir)).toEqual([])
   })
 
-  test('a paused owner that lost its lock doesn’t release the next owner’s', async () => {
-    const { dir, io, store, path } = await setUp('host')
-    const move = io.move
-    io.move = async (from, to) => {
-      if (from === path && to.includes('.released-') && !dir.get(`${path}/owner`)?.startsWith('new')) {
-        dir.dirs.delete(path)
-        hold(dir, path, ['new 1 La\n', 'ostrakon-lock 3\nnew 1 Ua a\n'])
-      }
-      return move(from, to)
-    }
-    await store.exclusive(io, path.slice(LOCKS.length + 1), async isHeld => expect(await isHeld()).toBe(true), 'busy')
-    expect(dir.get(`${path}/owner`)).toBe('new 1 La\n')
-  })
-
-  test('a clock set back doesn’t keep a dead owner’s lock', async () => {
+  test('after the clock is set back, a lock is as old as this session has known it', async () => {
     const { dir, io, store, id, path } = await setUp('a')
     hold(dir, path, HELD.host)
     dir.clock -= 2 * 3_600_000
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.clock += 50_000
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.clock += 10_000
     expect(await changed(store, io, id)).toBe('saved')
   })
 

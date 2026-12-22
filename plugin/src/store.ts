@@ -220,8 +220,9 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   let host = ''
   let pid: number | undefined | null = null
   let space: string | undefined
-  // Lock path → its owner in another process namespace, and the tries that saw it once it was old.
-  const foreign = new Map<string, { token: string; polls: number; at: number }>()
+  // Lock path → its owner in another process namespace, when this session first saw it, and the tries
+  // that saw it once it was old.
+  const foreign = new Map<string, { token: string; since: number; polls: number; at: number }>()
   let polls = 0
   const seen = new Map<string, { mtimeMs: number; size: number }>() // file → listing entry last read
   const parsed = new Map<string, Note>() // file → its note, as read or written
@@ -523,34 +524,30 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     return made && (await io.now()) - made.mtimeMs > OWNERLESS_LOCK_MS ? `ownerless${Math.floor(made.mtimeMs)}` : undefined
   }
 
-  // Whether a lock whose owner can't be judged from here has been waited out: it's old (a time to
-  // come counts: the clock was set back), and since then has been seen with this owner on enough
-  // tries, one after another. Looks closer together than one wait count once, so two waiters don't
-  // halve it.
+  // Whether a lock whose owner can't be judged from here has been waited out: it's old, and since
+  // then has been seen with this owner on enough tries, one after another. Looks closer together
+  // than one wait count once, so two waiters don't halve it. A lock made in a time to come (the
+  // clock was set back since) says nothing of its age: it's as old as this session has known it.
   const waitedOut = async (io: StoreIO, path: string, token: string) => {
     const made = await io.stat(path).catch(() => undefined)
     const now = await io.now()
-    if (!made || Math.abs(now - made.mtimeMs) <= FOREIGN_LOCK_MS) {
-      foreign.delete(path)
+    const last = foreign.get(path)
+    const known = last?.token === token && now >= last.at ? last : undefined
+    const since = known?.since ?? now
+    const isAhead = made !== undefined && made.mtimeMs > now
+    if (!made || now - (isAhead ? since : made.mtimeMs) <= FOREIGN_LOCK_MS) {
+      if (isAhead) foreign.set(path, { token, since, polls: 0, at: now })
+      else foreign.delete(path)
       return undefined
     }
-    const last = foreign.get(path)
-    const gap = now - (last?.at ?? 0)
-    if (last?.token !== token || gap < 0 || gap > FOREIGN_LOCK_GAP_MS) foreign.set(path, { token, polls: 1, at: now })
-    else if (gap >= LOCK_WAIT_MS) foreign.set(path, { token, polls: last.polls + 1, at: now })
+    const gap = known ? now - known.at : Number.POSITIVE_INFINITY
+    if (!known || gap > FOREIGN_LOCK_GAP_MS) foreign.set(path, { token, since, polls: 1, at: now })
+    else if (gap >= LOCK_WAIT_MS) foreign.set(path, { token, since, polls: known.polls + 1, at: now })
     return (foreign.get(path)?.polls ?? 0) > FOREIGN_LOCK_POLLS ? token : undefined
   }
 
   // `owner` when it's whole: one cut short (its writer was killed mid-write) names nobody.
   const wholeOwnerOf = async (io: StoreIO, path: string) => ((await io.read(`${path}/owner`).catch(() => '')).endsWith('\n') ? ownerOf(io, path) : undefined)
-
-  // The token a lock goes by, as `abandonedAs` names it.
-  const tokenOf = async (io: StoreIO, path: string) => {
-    const whole = await wholeOwnerOf(io, path)
-    if (whole) return whole.token
-    const v2 = await ownerV2Of(io, path)
-    return v2 !== undefined && v2 !== 'other' ? v2.token : (await ownerOf(io, path))?.token
-  }
 
   // Names the abandoned instance of a lock (its dead owner's token, or the creation time of an old
   // ownerless one), or undefined when it may still be in use or that can't be told.
@@ -608,16 +605,12 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   }
 
   // Moves a lock directory out of the way and clears it. The move is what frees the name; the
-  // leftovers are only cleared, so a failure there can't block anyone. `isRight` looks at what was
-  // moved: the lock can have changed hands since it was judged, and another's is put back. If its
-  // name is taken by then it's cleared, and its owner finds out before it writes.
-  const clearLock = async (io: StoreIO, path: string, why: string, isRight?: (token: string | undefined) => boolean) => {
+  // leftovers are only cleared, so a failure there can't block anyone. A lock that changed hands
+  // since it was judged goes too, and is never put back: its owner may have let go of it meanwhile,
+  // or another taken the name and changed the note. Its owner finds it gone before it writes.
+  const clearLock = async (io: StoreIO, path: string, why: string) => {
     const away = `${path}.${why}-${randomTag()}`
     if ((await io.move(path, away)).exitCode !== 0) return false
-    if (isRight && !isRight(await tokenOf(io, away))) {
-      if (!(await io.exists(path)) && (await io.move(away, path)).exitCode === 0) return false
-      io.warn(`lock ${path} changed hands while it was being ${why}`)
-    }
     await io.remove(`${away}/owner.v2`)
     await io.remove(`${away}/owner`)
     if (!(await io.rmdir(away))) io.warn(`couldn't remove ${away}`)
@@ -643,7 +636,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
       io.warn(`lock ${lock.path} was no longer ours at release`)
       return
     }
-    if (!(await clearLock(io, lock.path, 'released', token => token === lock.token))) io.warn(`couldn't release lock ${lock.path}`)
+    if (!(await clearLock(io, lock.path, 'released'))) io.warn(`couldn't release lock ${lock.path}`)
   }
 
   // Clears an abandoned lock. Only under a guard named after that very instance, so one session
@@ -668,9 +661,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
       const guard = `${lockPath}.recovering-${instance}`
       if (await take(io, guard, self.owner)) {
         try {
-          // With no owner named, none may be named by the time it's moved.
-          const isRight = (token: string | undefined) => (token === undefined ? instance.startsWith('ownerless') : token === instance)
-          if ((await abandonedAs(io, path)) === instance && (await clearLock(io, path, 'abandoned', isRight))) foreign.delete(path)
+          if ((await abandonedAs(io, path)) === instance && (await clearLock(io, path, 'abandoned'))) foreign.delete(path)
         } finally {
           await giveBack(io, { path: guard, token: self.token })
         }
