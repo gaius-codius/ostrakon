@@ -30,6 +30,8 @@ export const HUB_TIMEOUT_MS = 60_000
 export const HEARTBEAT_MS = 15_000
 // No heartbeat for this long: hung, or gone without saying so.
 export const STALE_MS = 90_000
+// A side that says neither yes nor no for this long: its request or file work hangs.
+const LATE_MS = 300_000
 // How long a stop waits for the write under way.
 const STOP_WAIT_MS = 5000
 // The same line isn't logged again within this.
@@ -235,6 +237,13 @@ const filesOf = async (home: string, plan: Plan) => {
   return { lock: `${cacheDirOf({ home })}/sync-${tag}.lock`, report: `${cacheDirOf({ home, cache: plan.cache })}/sync-report-${tag}.json` }
 }
 
+// A hub's address without what may be secret in it (a user and password, a query).
+export const shownUrl = (url: string) => {
+  if (!URL.canParse(url)) return url === '' ? '' : 'a hubUrl that is not a URL'
+  const { origin, pathname } = new URL(url)
+  return `${origin}${pathname === '/' ? '' : pathname}`
+}
+
 // ---- the process ----
 
 const readPlan = (home: string, env: Env): Plan | { error: string } => {
@@ -269,8 +278,11 @@ const sync = async (home: string, env: Env): Promise<number> => {
     return EXIT.running
   }
 
+  // Another program's words (a proxy's error page) could quote the token back.
+  const clean = (text: string) => (plan.hubToken === '' ? text : text.replaceAll(plan.hubToken, '…'))
   const logged = new Map<string, number>()
-  const log = (text: string) => {
+  const log = (said: string) => {
+    const text = clean(said)
     const now = Date.now()
     if (now - (logged.get(text) ?? 0) < REPEAT_MS) return
     if (logged.size > 200) logged.clear()
@@ -288,16 +300,32 @@ const sync = async (home: string, env: Env): Promise<number> => {
     notes: plan.dir,
     problem: '',
     settings: printOf(plan),
-    ...(plan.hubUrl === '' ? {} : { hub: side(plan.hubUrl) }),
+    ...(plan.hubUrl === '' ? {} : { hub: side(shownUrl(plan.hubUrl)) }),
     ...(plan.mirrorDir === '' ? {} : { mirror: side(plan.mirrorDir) }),
   }
-  // One save at a time, each of the report as it stands, so an older one never lands last.
+  // Since when a look at the notes folder has been under way. One that never ends (a network mount
+  // that hangs) stops the heartbeat.
+  let lookingSince: number | undefined
+  const look = async (work: Promise<unknown>) => {
+    lookingSince = Date.now()
+    await work.then(
+      () => looked(),
+      error => looked(error),
+    )
+    lookingSince = undefined
+  }
+  // One save at a time, each of the report as it stands, so an older one never lands last; one
+  // waiting covers every change until it starts.
   let saving: Promise<void> = Promise.resolve()
+  let isSaveWaiting = false
   const save = () => {
+    if (isSaveWaiting) return saving
+    isSaveWaiting = true
     saving = saving.then(async () => {
+      isSaveWaiting = false
       const tmp = `${files.report}.${randomTag()}.tmp`
       try {
-        report.heartbeatAt = new Date().toISOString()
+        if (lookingSince === undefined || Date.now() - lookingSince < STALE_MS) report.heartbeatAt = new Date().toISOString()
         await writeFile(tmp, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 })
         await rename(tmp, files.report)
       } catch (error) {
@@ -327,7 +355,8 @@ const sync = async (home: string, env: Env): Promise<number> => {
     },
     setState: async (name, fn) => {
       const was = states[name]
-      const next = fn(was)
+      const said = fn(was)
+      const next = { ...said, problem: clean(said.problem) }
       states[name] = next
       const mine = report[name]
       if (mine) Object.assign(mine, { isOnline: next.isOnline, queued: next.queued, kept: next.kept ?? 0, problem: next.problem })
@@ -340,7 +369,7 @@ const sync = async (home: string, env: Env): Promise<number> => {
       if (!mine) return
       const at = new Date().toISOString()
       if (error === undefined) mine.lastSuccess = at
-      else mine.lastFailure = { at, message: message(error).slice(0, 200) }
+      else mine.lastFailure = { at, message: clean(message(error)).slice(0, 200) }
     },
     report: () => undefined,
     warn: (where, error) => log(`${where}: ${message(error)}`),
@@ -360,16 +389,6 @@ const sync = async (home: string, env: Env): Promise<number> => {
     void save()
   }
 
-  console.error(`ostrakon sync ${VERSION}: ${plan.dir} with ${[plan.hubUrl, plan.mirrorDir].filter(target => target !== '').join(' and ')}`)
-  await save()
-  const beat = setInterval(() => void save(), HEARTBEAT_MS)
-
-  await store.loadAll(io).then(
-    () => looked(),
-    error => looked(error),
-  )
-  await coordinator.start()
-
   // One waiter for the whole run: a race against `stopped` each poll would add one every 2 s.
   let wake = () => {}
   const stopped = new Promise<void>(resolve => {
@@ -380,17 +399,22 @@ const sync = async (home: string, env: Env): Promise<number> => {
         resolve()
       })
   })
+
+  console.error(`ostrakon sync ${VERSION}: ${plan.dir} with ${[shownUrl(plan.hubUrl), plan.mirrorDir].filter(target => target !== '').join(' and ')}`)
+  await save()
+  const beat = setInterval(() => void save(), HEARTBEAT_MS)
+
+  await look(store.loadAll(io))
+  if (!isStopping) await coordinator.start()
+
   const polling = (async () => {
-    for (;;) {
+    while (!isStopping) {
       await new Promise<void>(resolve => {
         wake = resolve
         setTimeout(resolve, POLL_MS)
       })
       if (isStopping) return
-      await store.scan(io).then(
-        () => looked(),
-        error => looked(error),
-      )
+      await look(store.scan(io))
     }
   })()
   await stopped
@@ -432,18 +456,26 @@ export const statusLines = (report: SyncReport | undefined, isHeld: boolean, pla
     lines.push(['bad', `the sync (process ${report.pid}) is stuck: last heard from ${ago(report.heartbeatAt)}; restart it: ostrakon sync --restart`])
   else lines.push(['ok', `the sync is running (process ${report.pid}, started ${ago(report.startedAt)})`])
   if (report.version !== VERSION) lines.push(['bad', `it runs ${report.version}, this checkout ${VERSION}; restart it: ostrakon sync --restart`])
-  if (report.settings !== printOf(plan)) lines.push(['bad', 'the settings changed since it started; restart it: ostrakon sync --restart'])
+  if (report.settings !== printOf(plan))
+    lines.push([
+      'bad',
+      "the settings changed since it started; restart it: ostrakon sync --restart (or install.sh --sync, if it's your shell's variables that changed)",
+    ])
   if (report.problem !== '') lines.push(['bad', report.problem])
   for (const name of ['hub', 'mirror'] as const) {
     const side = report[name]
     if (!side) continue
     const counts = [side.queued > 0 ? `${side.queued} queued` : '', side.kept > 0 ? `${side.kept} refused edits kept as notes` : ''].filter(text => text !== '')
     const last = side.lastSuccess === undefined ? 'no success yet' : `last success ${ago(side.lastSuccess)}`
-    const failure = side.lastFailure === undefined ? '' : `, last failure ${ago(side.lastFailure.at)}: ${side.lastFailure.message}`
-    const isFine = side.isOnline && side.problem === ''
+    // The notes folder being away is said once, above, with its whole path.
+    const brief = (text: string) => (text.startsWith('notes folder ') ? 'waiting for the notes folder' : text)
+    const failure = side.lastFailure === undefined ? '' : `, last failure ${ago(side.lastFailure.at)}: ${brief(side.lastFailure.message)}`
+    // Each side is asked at least every 30 s or so; one that hangs neither answers nor fails.
+    const isLate = side.isOnline && now - Date.parse(side.lastSuccess ?? report.startedAt) > LATE_MS
+    const isFine = side.isOnline && side.problem === '' && !isLate
     lines.push([
-      isFine ? 'ok' : side.problem === '' ? 'note' : 'bad',
-      `${name}: ${[side.problem || (side.isOnline ? 'in sync' : 'not reached yet'), last + failure, ...counts].join(' · ')}`,
+      isFine ? 'ok' : side.problem === '' && !isLate ? 'note' : 'bad',
+      `${name}: ${[brief(side.problem) || (isLate ? 'no answer' : side.isOnline ? 'in sync' : 'not reached yet'), last + failure, ...counts].join(' · ')}`,
     ])
   }
   return lines

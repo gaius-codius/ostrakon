@@ -680,11 +680,12 @@ describe('folder adapter', () => {
     expect(dir.names(MIRROR)).toEqual([])
     expect(Object.values(later.io.view).map(note => note.status)).toEqual(['open'])
 
-    // Any file there says it's meant: the notes are written again.
+    // Any file there says it's meant: the mirror goes on, and the one note that went is archived.
     dir.put(`${MIRROR}/board.canvas`, '{}')
     await later.sync.pull(later.syncIO)
     dir.clock += VANISH_GRACE_MS
     await later.sync.pull(later.syncIO)
+    expect(dir.names(MIRROR)).toEqual(['board.canvas', 'Archive/mine.md'])
   })
 })
 

@@ -134,6 +134,9 @@ type Seen = { id: string; updated: string; print: string }
 type Memo = { v: number; dir: string; isUsed: boolean; files: Record<string, Seen>; [part: string]: unknown }
 const MEMO_VERSION = 2
 
+// A memory file that says only that the folder has held notes (for `ostrakon jot`).
+export const usedMemo = (dir: string) => JSON.stringify({ v: MEMO_VERSION, dir, isUsed: true, files: {} } satisfies Memo)
+
 export const randomTag = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, '0')).join('')
 
 // One retry: a writer that doesn't rename into place (an editor, a sync client) may be mid-write.
@@ -163,7 +166,7 @@ type Owner = { v1: string; v2: string | undefined }
 // folder's locks.
 // `guarded` names the folder in messages, and pauses the store while a folder that held notes is
 // missing or empty (FolderAway); without it, a missing folder is an empty one.
-export type Layout = { notesFolder?: string; lockSpace?: string; guarded?: string }
+export type Layout = { notesFolder?: string; lockSpace?: string; guarded?: string; within?: (io: StoreIO) => Promise<void> }
 
 // What a layer over the store (the mirror, src/mirror.ts) hooks into the points only it can decide.
 // The notes folder uses none.
@@ -342,14 +345,13 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   }
 
   // The folder's listing, or undefined when it isn't there; throws FolderAway for a guarded folder
-  // that held notes and is now missing or empty. `isAway` says how the last look went: one that
-  // failed counts as away too, since nothing is known of the folder then.
+  // that held notes and is now missing or empty. A look that fails counts as away too, since nothing
+  // is known of the folder then; `isAway` ends once a scan has read the folder again (scanNow).
   const entriesOf = async (io: StoreIO) => {
     const dir = dirOf(io)
     try {
       const entries = (await io.exists(dir)) ? await io.list(dir) : undefined
       if (layout.guarded !== undefined && !entries?.length && (await hasHistory(io))) throw new FolderAway(awayText(layout.guarded, dir, entries !== undefined))
-      isAway = false
       return entries
     } catch (error) {
       isAway = layout.guarded !== undefined
@@ -359,6 +361,15 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
 
   // Rejects with FolderAway while the folder is away.
   const checkHere = async (io: StoreIO) => void (await entriesOf(io))
+
+  // The same right before a write, without listing a big folder each time: a file known to be there
+  // still is, or else the whole look. A drive can go between a scan and the writes after it.
+  const stillHere = async (io: StoreIO) => {
+    if (layout.within) return layout.within(io)
+    if (layout.guarded === undefined) return
+    const [known] = seen.keys()
+    if (known === undefined || !(await io.exists(`${dirOf(io)}/${known}`))) await checkHere(io)
+  }
 
   const markUsed = () => {
     if (!isUsed) isUsePending = true
@@ -401,6 +412,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     const dir = dirOf(io)
     const path = `${dir}/${file}`
     const tmp = `${dir}/.${note.id}.${randomTag()}.tmp`
+    await stillHere(io)
     await io.write(tmp, text)
     if (lock && !(await owns(io, lock))) {
       await io.remove(tmp)
@@ -447,7 +459,8 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
 
   const ownerOf = async (io: StoreIO, path: string) => {
     const text = await io.read(`${path}/owner`).catch(() => undefined)
-    if (text === undefined) return undefined
+    // Empty: its writer was killed between making the file and filling it.
+    if (text === undefined || text.trim() === '') return undefined
     const [token = '', processText = '', ...started] = text.trim().split(' ')
     return { token, pid: Number(processText), started: started.join(' ') }
   }
@@ -493,7 +506,12 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     if (v2 !== undefined) {
       // Two files that name different owners aren't one owner's lock: never cleared on a start
       // that differs, only once both processes are confirmed gone.
-      const owner = await ownerOf(io, path)
+      // One cut short (its writer was killed mid-write) names nobody: `owner.v2` was whole first.
+      const isWhole = await io.read(`${path}/owner`).then(
+        text => text.endsWith('\n'),
+        () => false,
+      )
+      const owner = isWhole ? await ownerOf(io, path) : undefined
       if (owner && (owner.token !== v2.token || owner.pid !== v2.pid)) {
         if (!(owner.pid > 0)) return undefined
         const [one, other] = await Promise.all([v2.pid, owner.pid].map(pid => io.processState(pid).catch(() => undefined)))
@@ -693,6 +711,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     const shown = await io.shown()
     const isViewLost = (parsed.size > 0 && Object.keys(shown.notes).length === 0) || (broken.size > 0 && shown.problems.length === 0)
     if (isChanged || isViewLost) await publish(io)
+    isAway = false
     await persist(io)
     return isChanged || isViewLost
   }
@@ -821,6 +840,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
       await scanNow(io)
       // A new machine's first note from elsewhere: the folder may not be there yet.
       const dir = dirOf(io)
+      await stillHere(io)
       if (!(await io.exists(dir)) && !(await io.mkdirs(dir))) throw new StorageError(`couldn't create ${dir}`)
       const local = mergeAll(parsed.values())
       let written = 0
@@ -870,7 +890,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   // cache, #206): the same locks as the notes', so a session that died holding one frees it.
   const exclusive = <T>(io: StoreIO, name: string, work: () => Promise<T>, busy: string) => withLock(io, name, () => work(), busy)
 
-  const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, checkHere, isAway: () => isAway, exclusive, root: rootOf }
+  const store = { scan, loadAll, create, change, absorb, isBroken, hasHistory, markUsed, checkHere, stillHere, isAway: () => isAway, exclusive, root: rootOf }
   // file → note, for each file read or written.
   const files: ReadonlyMap<string, Note> = parsed
   // Whether a file name is in use as far as this store has seen (a note, or a file that won't parse).
@@ -883,7 +903,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     seen.delete(file)
     forget(file, true)
   }
-  const insides = { serial, scanNow, recall, persist, publish, dirOf, withLock, copiesOf, write, settle, owns, unreadableFileOf }
+  const insides = { serial, scanNow, recall, persist, publish, dirOf, withLock, copiesOf, write, settle, owns, stillHere, unreadableFileOf }
   return { store, ...insides, files, isTaken, knownCount, drop }
 }
 

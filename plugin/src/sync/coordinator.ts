@@ -90,11 +90,11 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
   // how each call ended.
   const whileHere = (name: SyncName, adapter: SyncAdapter): SyncAdapter => {
     const check = async () => {
-      await store()
-        .checkHere(await host.storeIO())
-        .catch(error => {
-          throw error instanceof FolderAway ? new SyncRefused(error.message.slice(0, 80)) : error
-        })
+      const [notes, io] = [store(), await host.storeIO()]
+      // Back again: read before anything is judged by what the view holds.
+      await (notes.isAway() ? notes.scan(io) : notes.checkHere(io)).catch(error => {
+        throw error instanceof FolderAway ? new SyncRefused(error.message.slice(0, 80)) : error
+      })
     }
     const said = async <T>(work: () => Promise<T>) => {
       try {
@@ -196,7 +196,8 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
       // One name per folder however it's spelled (symlinks, `..`): its locks and memory go by it.
       const dir = await resolvePath(mirrorDir, home, host.realpath)
       mirror.live = createMirrorStore(dir, 'mirror folder')
-      mirror.archive = createMirrorStore(`${dir}/${ARCHIVE_FOLDER}`)
+      const { live } = mirror
+      mirror.archive = createMirrorStore(`${dir}/${ARCHIVE_FOLDER}`, undefined, io => live.stillHere(io))
       const adapter = folderAdapter(
         mirror.live,
         mirror.archive,

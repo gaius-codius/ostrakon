@@ -65,10 +65,11 @@ export const folderAdapter = (
   // folder), never with its parents. A missing parent is a drive that isn't mounted, and so is a
   // folder this machine has seen notes in before that's missing or empty (its bare mount point): both
   // stay a problem to show rather than a new empty folder that every note would be written into.
-  const ready = async (io: MirrorIO) => {
+  const ready = async (io: MirrorIO, aio: MirrorIO) => {
     const dir = live.root(io)
     if (dir === (await notesFolder())) throw new SyncRefused('mirror folder is the notes folder')
-    // Seen notes in before, and missing or empty now.
+    // Seen notes in before (archived ones count), and missing or empty now.
+    if (await archive.hasHistory(aio)) live.markUsed()
     await live.checkHere(io).catch(error => {
       throw error instanceof FolderAway ? new SyncRefused(error.message.slice(0, 80)) : error
     })
@@ -85,7 +86,7 @@ export const folderAdapter = (
   // Notes whose files went from the folder are noted (kept in the memory), to be archived once
   // they've stayed gone.
   const look = async (io: MirrorIO, aio: MirrorIO) => {
-    await ready(io)
+    await ready(io, aio)
     if (isLoaded) {
       await live.scan(io)
       await archive.scan(aio)
@@ -142,17 +143,18 @@ export const folderAdapter = (
       for (const id of unexplained) live.markGone(id, null)
       restores += 1
     } else {
+      // Every note first: while the notes folder is away this throws, and they all keep waiting.
       for (const id of unexplained) {
-        live.markGone(id, null)
         const note = await localNote(id)
         if (!note || isRetired(note)) continue
         made.push({ ...note, status: 'archived', updated: nextStamp(await io.now(), note.updated), origin: (await io.hostname()).trim() || 'unknown' })
       }
     }
-    await live.save(io)
     // Written to Archive here: the core counts what a pull brings as held by the mirror, so it
     // would never send these.
     const archived = await archive.absorb(aio, made)
+    for (const id of unexplained) live.markGone(id, null)
+    await live.save(io)
     if (archived.failed.length > 0) io.warn(`mirror: couldn't write ${archived.failed.length} archived notes to ${ARCHIVE_FOLDER}`)
     for (const note of made) if (aio.view()[note.id] !== undefined) handed.set(note.id, fingerprint(aio.view()[note.id] as Note))
     return made

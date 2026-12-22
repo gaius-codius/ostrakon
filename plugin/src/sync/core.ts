@@ -243,7 +243,7 @@ export const createSync = (adapter: SyncAdapter) => {
     const queued = dirty.length
     // Nothing left to send (a pull brought the same revisions, or only refused notes are left):
     // an old push error is moot.
-    if (dirty.every(note => refusalOf(note) !== undefined)) {
+    if (local !== undefined && dirty.every(note => refusalOf(note) !== undefined)) {
       pushProblem = ''
       pushFailures = 0
       isRetryScheduled = false
@@ -330,7 +330,12 @@ export const createSync = (adapter: SyncAdapter) => {
     try {
       do {
         isPushAgain = false
-        const dirty = dirtyOf(await io.local())
+        // The notes can't be read now (their folder is away): what's waiting goes once they can.
+        const local = await io.local().catch(error => {
+          retryPush(io)
+          throw error
+        })
+        const dirty = dirtyOf(local)
         // A refusal goes once its revision is no longer the local one waiting to be sent.
         for (const [id, refusal] of refused) {
           if (!dirty.some(note => note.id === id && fingerprint(note) === refusal.fingerprint)) refused.delete(id)

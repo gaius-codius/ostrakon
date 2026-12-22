@@ -2,7 +2,7 @@
 // where CLAUDE_CONFIG_DIR puts them. claude, curl and systemctl are stubs; curl writes down what it
 // was asked for, so the tests see which hub doctor checked and with which token.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -678,5 +678,18 @@ describe('doctor and the sync with no session (#44)', () => {
     })
     expect(out).toContain('  !!  notes folder /data/o/notes held notes before and is now missing or empty')
     expect(doctor(settings).out).toContain("doesn't exist yet; the mod makes it on the first note")
+  })
+  test('a mirror that held notes and is now a bare folder is paused, not fine; the cache is where the settings say', () => {
+    const vault = join(tmpdir(), `ostrakon-test-vault-${process.pid}`)
+    mkdirSync(vault)
+    const cache = `${vault}-cache`
+    mkdirSync(cache)
+    writeFileSync(join(cache, 'seen-m.json'), JSON.stringify({ dir: realpathSync(vault), isUsed: true }))
+    try {
+      const { out } = doctor({ env: { OSTRAKON_CACHE: cache }, pluginConfigs: { ostrakon: { options: { mirrorDir: vault } } } })
+      expect(out).toContain(`  !!  mirror folder ${vault} held notes before and is now missing or empty`)
+    } finally {
+      for (const dir of [vault, cache]) rmSync(dir, { recursive: true })
+    }
   })
 })

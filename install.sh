@@ -230,13 +230,15 @@ if [ $want_sync = 1 ]; then
       [ -n "${!name+set}" ] || continue
       value=${!name}
       [ $name != CLAUDE_CONFIG_DIR ] || value=$CONFIG_DIR
+      # The unit starts in another folder than this one.
+      case $name:$value in CLAUDE_CODE_PLUGIN_DIRS:* | *:/* | *:'~'* | *:) ;; *) value=$PWD/$value ;; esac
       # As systemd reads a quoted value: a backslash before each \ and ".
       printf '%s="%s"\n' "$name" "$(printf '%s' "$value" | sed 's/[\\"]/\\&/g')"
     done
   } > "$SYNC_ENV"
   ln -sfn "$ROOT/server/ostrakon-sync.service" "$UNIT_DIR/ostrakon-sync.service"
   systemctl --user daemon-reload
-  systemctl --user enable ostrakon-sync >/dev/null 2>&1 || true
+  systemctl --user enable ostrakon-sync >/dev/null 2>&1 || say "! couldn't enable ostrakon-sync, so it won't start at login: systemctl --user enable ostrakon-sync says why"
   systemctl --user restart ostrakon-sync || true
   # It stops within a moment when nothing is set to sync, or one already runs.
   sleep 2

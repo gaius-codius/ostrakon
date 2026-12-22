@@ -18,7 +18,7 @@ import { parseNote, serializeNote } from '../plugin/src/frontmatter'
 import { projectNamed, unknownProject } from '../plugin/src/harvest'
 import { mergeAll } from '../plugin/src/merge'
 import { labelOf, labelsOf } from '../plugin/src/model'
-import { AWAY_HELP, awayText, memoPathOf, randomTag, saysUsed } from '../plugin/src/store'
+import { AWAY_HELP, awayText, memoPathOf, randomTag, saysUsed, usedMemo } from '../plugin/src/store'
 import { ulid } from '../plugin/src/ulid'
 import { MAX_BYTES, TOO_LONG, isTooLong } from './cap'
 
@@ -125,6 +125,16 @@ export const awayOf = (home: string, env: JotDeps['env'], settings: Settings, di
     text = readFileSync(memo, 'utf8')
   } catch {}
   return saysUsed(text, dir) ? awayText('notes folder', dir, isThere) : undefined
+}
+
+// Remembers that the folder has held notes, for a machine where only `ostrakon jot` has written there.
+// Never over a memory file that's there: that one is the sessions' (store.ts).
+const rememberUsed = (home: string, env: JotDeps['env'], settings: Settings, dir: string) => {
+  const memo = memoPathOf({ home, cache: settings.envCache || env.OSTRAKON_CACHE }, dir)
+  try {
+    mkdirSync(memo.replace(/\/[^/]+$/, ''), { recursive: true })
+    writeFileSync(memo, usedMemo(dir), { flag: 'wx' })
+  } catch {}
 }
 
 // The projects the notes here know, each as its newest live note has it. Copies of one note (a
@@ -320,6 +330,7 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
     mkdirSync(dir, { recursive: true })
     writeFileSync(tmp, serializeNote(note))
     renameSync(tmp, join(dir, `${note.id}.md`))
+    rememberUsed(deps.home, deps.env, settings, dir)
   } catch (error) {
     // Best effort: with no folder (a file in its place) there's no temp file, and rm throws ENOTDIR.
     try {
@@ -350,7 +361,7 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
         ? "Sessions here use that token too: copy HUB_TOKEN from the hub's env file into hubToken."
         : 'A session here sends it with the hubToken in the settings, if the hub takes that one.'
       : sessionsHub
-        ? 'Claude Code sends it once a session runs here.'
+        ? 'A session or `ostrakon sync` here sends it later.'
         : settings.hubUrl
           ? `Sessions here send it to the mod's hub, not that one.`
           : `No session here uses that hub, so it stays only in ${dir}.`

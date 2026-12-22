@@ -77,6 +77,7 @@ main() {
     if systemctl --user is-active --quiet ostrakon-sync &&
       { [ -n "$updated" ] || [[ $("$root/bin/ostrakon" sync --status 2>/dev/null) == *"it runs "* ]]; }; then
       systemctl --user restart ostrakon-sync
+      sleep 2 # it stops within a moment when it can't run
       if systemctl --user is-active --quiet ostrakon-sync; then say "sync restarted"; else say "! the sync didn't come back: journalctl --user -u ostrakon-sync"; fi
     fi
   fi

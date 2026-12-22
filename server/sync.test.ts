@@ -11,7 +11,7 @@ import { createStore } from '../plugin/src/store'
 import { createSyncCoordinator } from '../plugin/src/sync/coordinator'
 import { handler, openHub } from './hub'
 import { settingsOf } from './jot'
-import { EXIT, STALE_MS, createIO, fetchWithin, planOf, statusLines } from './sync'
+import { EXIT, STALE_MS, createIO, fetchWithin, planOf, shownUrl, statusLines } from './sync'
 import type { SyncReport } from './sync'
 
 const SYNC = join(import.meta.dir, 'sync.ts')
@@ -408,3 +408,19 @@ describe('ostrakon sync --status', () => {
     expect(statusLines(undefined, false, plan)[0]?.[0]).toBe('note')
   })
 })
+
+test('the hub’s address is shown without its user, password or query', () => {
+  expect(shownUrl('https://me:secret@hub.example/base?key=secret')).toBe('https://hub.example/base')
+  expect(shownUrl('http://127.0.0.1:8790')).toBe('http://127.0.0.1:8790')
+})
+
+test('stopped while it’s still reading the notes for the first time, it stops cleanly', async () => {
+  const m = machine({ isMirrored: true })
+  for (let i = 0; i < 3000; i++) m.put(note('000', { id: `01JA7K2M3Q9X4ZB6C8D0${String(i).padStart(6, '0')}` }))
+  const child = m.start()
+  // Its first line comes just before the notes are read.
+  await child.stderr.getReader().read()
+  child.kill('SIGTERM')
+  expect(await child.exited).toBe(EXIT.ok)
+  expect(m.report()?.stoppedAt).toBeDefined()
+}, 20_000)

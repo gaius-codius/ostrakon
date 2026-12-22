@@ -9,7 +9,7 @@ How ostrakon works: what it does, how notes are stored and synced, and the facts
 | `plugin/` | The mod (Claude Code plugin): store, merge, sync adapters, pane and band UI |
 | `server/` | The hub (Bun + SQLite) and the phone app (PWA); setup in `docs/phone.md` |
 | `scratch/` | The terminal scratchpad, `ostrakon scratch` (OpenTUI on Bun, §14) |
-| `bin/ostrakon`, `install.sh`, `update.sh` | The command line (`jot`, `scratch`, `pair`, `hub`, `update`, `doctor`, `version`) and the install and update scripts |
+| `bin/ostrakon`, `install.sh`, `update.sh` | The command line (`jot`, `scratch`, `pair`, `hub`, `sync`, `update`, `doctor`, `version`) and the install and update scripts |
 | `tools/` | Development tooling: screenshot pipeline, mockups, QA and experiment harnesses (their output goes to the gitignored `working-docs/`) |
 
 ---
@@ -310,7 +310,7 @@ check why the cache test is flaky on CI. started after the redis bump, only on t
   - Recovery runs under a guard so one session recovers each abandoned lock. An ownerless lock (a crash between `mkdir` and the owner write) is cleared after 60 s.
   - Note ids are restricted to `[0-9A-Za-z_-]` because they name files and locks.
 
-- **A folder that's away:** a notes folder this machine has had notes in that is missing or completely empty is taken for a drive that isn't mounted. Nothing is made or written there and nothing in it counts as deleted; what was read stays shown, and every change is refused with `notes folder missing: <path>` (or `empty`). Sessions, `ostrakon jot` and `ostrakon sync` all keep to it. It ends when the folder has anything in it again, so any file there starts over on purpose. "Has had notes" is the memory file's `isUsed` (§7.2), so a cleared cache forgets it.
+- **A folder that's away:** a notes folder this machine has had notes in that is missing or completely empty is taken for a drive that isn't mounted. Nothing is made or written there and nothing in it counts as deleted; what was read stays shown (until `/clear` or `/resume`), and every change is refused with `notes folder missing: <path>` (or `empty`). Sessions, `ostrakon jot` and `ostrakon sync` all keep to it. It ends when the folder has anything in it again, so any file there starts over on purpose. "Has had notes" is the memory file's `isUsed` (§7.2), so a cleared cache forgets it.
 
 ### 6.3 Merge rules (local, and every sync adapter)
 - Notes are matched by `id`.
@@ -366,9 +366,9 @@ Not built. It would be the only adapter that needs real upkeep, because Notion h
 - **Settings** are the mod's, found as `ostrakon jot` finds them (§9.5) and read once at start; `OSTRAKON_HUB_URL` and `OSTRAKON_HUB_TOKEN` don't count, as they don't for sessions. A `hubUrl` with no `hubToken` is no hub.
 - **The unit** (`server/ostrakon-sync.service`, off unless `install.sh --sync`) takes `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_DIRS`, `OSTRAKON_DIR` and `OSTRAKON_CACHE` from `~/.config/ostrakon-sync/env`, written from the installer's shell. The token stays in the settings.
 - **One per notes folder,** held by SQLite's lock on `~/.cache/ostrakon/sync-<tag>.lock`, which the kernel drops with the process. The store's locks won't do for days: `ps` works a start time out from the clock, so it can move by a second when the clock is set.
-- **Exit codes:** 0 stopped by a signal, 1 already running, 2 nothing set to sync, 3 settings it can't read, 70 a crash. The unit stays stopped after 1 and 2, and tries the others again, waiting longer each time.
+- **Exit codes:** 0 stopped by a signal, 1 already running, 2 nothing set to sync, 3 settings it can't read, 70 a crash. The unit stays stopped after 2, and tries the others again, waiting longer each time (after 1, it takes over once the other one ends).
 - **Timing:** the notes folder is polled every 2 s, as in a session. A hub request is given up on after 60 s.
-- **Its report,** `~/.cache/ostrakon/sync-report-<tag>.json`, is saved every 15 s and at each change: version, process id, start, heartbeat, why the notes folder is away, a hash of the settings, and for each side its last success, last failure, queued and kept counts. `--status` prints it and `ostrakon doctor` shows it. A heartbeat over 90 s old, another version than the checkout's, or settings that changed since it started need a restart.
+- **Its report,** `~/.cache/ostrakon/sync-report-<tag>.json`, is saved every 15 s and at each change: version, process id, start, heartbeat, why the notes folder is away, a hash of the settings, and for each side its last success, last failure, queued and kept counts. `--status` prints it and `ostrakon doctor` shows it. The heartbeat stops when a look at the notes folder never ends. A heartbeat over 90 s old, a side that hasn't answered for 5 minutes, another version than the checkout's, or settings that changed since it started need a restart.
 
 ---
 

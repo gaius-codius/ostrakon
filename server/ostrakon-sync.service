@@ -20,8 +20,8 @@ Restart=on-failure
 RestartSec=5
 RestartSteps=6
 RestartMaxDelaySec=300
-# Starting again changes nothing: 1 is a sync already running, 2 is nothing set to sync.
-RestartPreventExitStatus=1 2
+# 2 is nothing set to sync: starting again changes nothing until the settings do.
+RestartPreventExitStatus=2
 # Not sandboxed like the hub: it runs as you, as a session does, and writes your notes wherever they are.
 NoNewPrivileges=yes
 PrivateTmp=yes

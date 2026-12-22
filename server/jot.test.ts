@@ -182,7 +182,7 @@ describe('ostrakon jot', () => {
     const fromSettings = setup(settings, {}, spy)
     const down = await jot(['y'], fromSettings.deps)
     expect(seen).toEqual(['https://real/api/notes Bearer real-token'])
-    expect(down.err[0]).toContain('Claude Code sends it')
+    expect(down.err[0]).toContain('here sends it later')
   })
 
   test("reads the hub from one plugin entry: a leftover entry's URL never gets another's token", async () => {
@@ -332,7 +332,7 @@ describe('ostrakon jot', () => {
     const other = setup(settings, { OSTRAKON_HUB_URL: 'https://other', OSTRAKON_HUB_TOKEN: 'u' }, down)
     expect((await jot(['x'], other.deps)).err[0]).toContain("send it to the mod's hub")
     const same = setup(settings, { OSTRAKON_HUB_URL: 'https://mods/', OSTRAKON_HUB_TOKEN: 'u' }, down)
-    expect((await jot(['x'], same.deps)).err[0]).toContain('Claude Code sends it')
+    expect((await jot(['x'], same.deps)).err[0]).toContain('here sends it later')
   })
 
   test('reads the settings from CLAUDE_CONFIG_DIR when it is set, as the sessions do', async () => {
@@ -364,12 +364,12 @@ describe('ostrakon jot', () => {
     const refused = await jot(['x'], fromSettings.deps)
     expect(refused.code).toBe(0)
     expect(refused.err[0]).toContain('refused the token')
-    expect(refused.err[0]).not.toContain('Claude Code sends it')
+    expect(refused.err[0]).not.toContain('here sends it later')
     expect(refused.err[0]).toContain('copy HUB_TOKEN')
 
     const otherToken = setup(settings, { OSTRAKON_HUB_URL: 'https://hub', OSTRAKON_HUB_TOKEN: 'typo' }, refusing)
     const envRefused = (await jot(['y'], otherToken.deps)).err[0]
-    expect(envRefused).not.toContain('Claude Code sends it')
+    expect(envRefused).not.toContain('here sends it later')
     expect(envRefused).toContain('sends it with the hubToken in the settings, if the hub takes that one')
   })
 
@@ -885,8 +885,8 @@ describe('a notes folder that held notes and is away (#44)', () => {
     const { home, deps } = setup({ env: { OSTRAKON_CACHE: cache } })
     expect((await jot(['first'], deps)).code).toBe(0)
     const dir = join(home, '.local/share/ostrakon/notes')
+    // Jot's own note says the folder has been used, where no session ever ran.
     rmSync(dir, { recursive: true })
-    used(home, dir, cache)
     expect((await jot(['second'], deps)).code).toBe(1)
   })
 })

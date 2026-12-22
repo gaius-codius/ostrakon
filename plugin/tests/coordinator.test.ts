@@ -223,6 +223,82 @@ describe('a notes folder that is away', () => {
     ).toEqual(['later', 'mine'])
   })
 
+  test('a note written just before the folder went is sent once it’s back, though the hub never stopped answering', async () => {
+    const dir = new MemDir()
+    const hub = fakeHub()
+    const io = memIO(dir)
+    let pulls = 0
+    // The second pull is a long poll that stays out.
+    const fetch: Fetch = (url, init) => (init.method !== 'POST' && ++pulls > 1 ? new Promise(() => {}) : hub.fetch(url, init))
+    const s = session(io, options, fetch)
+    await s.store.loadAll(io)
+    await s.sync.start()
+    await s.tick()
+    await s.store.create(io, { text: 'just in time', by: 'you', project: CC })
+    s.sync.schedulePush()
+    const mount = unmount(dir)
+    await expect(s.store.scan(io)).rejects.toThrow('notes folder missing')
+    await s.tick(1)
+    expect(hub.notes.size).toBe(0)
+    mount()
+    await s.store.scan(io)
+    await s.tick()
+    expect([...hub.notes.values()].map(note => note.text)).toEqual(['just in time'])
+  })
+
+  test('a file deleted in the mirror while the notes folder is away archives its note once it’s back', async () => {
+    const dir = new MemDir()
+    dir.put('/mnt/vault/board.canvas', '{}')
+    const io = memIO(dir)
+    const s = session(io, { mirrorDir: '/mnt/vault' }, fakeHub().fetch)
+    await s.store.loadAll(io)
+    for (const text of ['one', 'two', 'three']) await s.store.create(io, { text, by: 'you', project: CC })
+    await s.sync.start()
+    await s.tick()
+    dir.files.delete('/mnt/vault/one.md')
+    // Seen going, and due, inside one long look at the mirror that began before the folder went.
+    const { sleep } = io
+    let mount = () => {}
+    let slept = 0
+    io.sleep = async ms => {
+      dir.clock += ms
+      if (ms === 2000 && ++slept === 2) {
+        mount = unmount(dir)
+        await s.store.scan(io).catch(() => undefined)
+      }
+      return sleep(ms)
+    }
+    await s.tick()
+    io.sleep = sleep
+    expect(slept).toBeGreaterThan(1)
+    mount()
+    await s.tick(60)
+    expect(Object.values(io.view).map(note => `${note.text} ${note.status}`)).toContain('one archived')
+  })
+
+  test('a mirror that only ever held archived notes isn’t made again when its drive goes', async () => {
+    const dir = new MemDir()
+    dir.put('/mnt/.keep', '')
+    const io = memIO(dir)
+    const s = session(io, { mirrorDir: '/mnt/vault' }, fakeHub().fetch)
+    await s.store.loadAll(io)
+    await s.store.create(io, { text: 'done', by: 'you', project: CC, status: 'archived' })
+    await s.sync.start()
+    await s.tick()
+    expect(dir.names('/mnt/vault/Archive')).toEqual(['done.md'])
+    for (const path of [...dir.files.keys()]) if (path.startsWith('/mnt/vault/')) dir.files.delete(path)
+    for (const path of [...dir.dirs.keys()]) if (path.startsWith('/mnt/vault')) dir.dirs.delete(path)
+    // The same session, and one started since.
+    const later = session(memIO(dir), { mirrorDir: '/mnt/vault' }, fakeHub().fetch)
+    await later.store.loadAll(io)
+    await later.sync.start()
+    for (const each of [s, later]) {
+      await each.tick()
+      expect(each.states.mirror.problem).toContain('mirror folder missing')
+    }
+    expect([...dir.files.keys()].filter(path => path.startsWith('/mnt/vault'))).toEqual([])
+  })
+
   test('a folder never used is made as before', async () => {
     const dir = new MemDir()
     const io = memIO(dir)
