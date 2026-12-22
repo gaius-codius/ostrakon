@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { Note } from '../plugin/types'
 import { parseNote, serializeNote } from '../plugin/src/frontmatter'
+import { memoPathOf } from '../plugin/src/store'
 import { handler, openHub } from './hub'
 import { type JotDeps, MAX_BYTES, jot, parseArgs, previewOf, readUpTo } from './jot'
 import { ulid } from '../plugin/src/ulid'
@@ -854,5 +855,38 @@ printf '%s\\n' "$@"
     const run = select({ tools: ['xclip'], selected: 'z'.repeat(20 * 1024 * 1024) })
     expect(run).toMatchObject({ code: 1, shown: 'ostrakon: not saved\ntoo long: a note holds at most 64 KB\n', saved: [] })
     expect(run.took).toBeLessThan(3000)
+  })
+})
+
+describe('a notes folder that held notes and is away (#44)', () => {
+  // As a session remembers a folder it has seen notes in.
+  const used = (home: string, dir: string, cache = join(home, '.cache/ostrakon')) => {
+    mkdirSync(cache, { recursive: true })
+    writeFileSync(memoPathOf({ home, cache }, dir), JSON.stringify({ v: 2, dir, isUsed: true, files: {} }))
+  }
+
+  test('saves nothing there and says why, missing or empty; any file in it says to go on', async () => {
+    const { home, deps } = setup()
+    const dir = join(home, '.local/share/ostrakon/notes')
+    used(home, dir)
+    const missing = await jot(['milk'], deps)
+    expect(missing).toMatchObject({ out: [], code: 1 })
+    expect(missing.err[0]).toBe(`ostrakon jot: not saved: notes folder missing: ${dir}`)
+    expect(existsSync(dir)).toBe(false)
+    mkdirSync(dir, { recursive: true })
+    expect((await jot(['milk'], deps)).err[0]).toBe(`ostrakon jot: not saved: notes folder empty: ${dir}`)
+    expect(readdirSync(dir)).toEqual([])
+    writeFileSync(join(dir, 'readme.txt'), 'mine')
+    expect((await jot(['milk'], deps)).code).toBe(0)
+  })
+
+  test('a folder never used is made, and OSTRAKON_CACHE in the settings says where to look', async () => {
+    const cache = temp()
+    const { home, deps } = setup({ env: { OSTRAKON_CACHE: cache } })
+    expect((await jot(['first'], deps)).code).toBe(0)
+    const dir = join(home, '.local/share/ostrakon/notes')
+    rmSync(dir, { recursive: true })
+    used(home, dir, cache)
+    expect((await jot(['second'], deps)).code).toBe(1)
   })
 })

@@ -6,6 +6,8 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { hashOf } from '../plugin/src/sync/core'
+
 const DOCTOR = join(import.meta.dir, '../bin/doctor')
 const MOD = join(import.meta.dir, '../plugin')
 
@@ -645,5 +647,36 @@ describe('hub-data-unit', () => {
       expect(conf).toBeNull()
       expect(out).toContain("the hub's sandbox can't open it up")
     }
+  })
+})
+
+describe('doctor and the sync with no session (#44)', () => {
+  const settings = { pluginConfigs: { ostrakon: { options: { mirrorDir: '~/vault' } } } }
+
+  test('says nothing of it where it was never set up', () => {
+    expect(doctor(settings).out).not.toContain('== sync with no session')
+  })
+
+  test('shows its report, and that it ended without stopping', () => {
+    const env = { OSTRAKON_DIR: '/data/o' }
+    const { out } = doctor(settings, 'home', env, ({ root }) => {
+      const cache = join(root, 'cache')
+      mkdirSync(cache)
+      const at = new Date(Date.now() - 7_200_000).toISOString()
+      const report = { version: '0', pid: 7, startedAt: at, heartbeatAt: at, notes: '/data/o/notes', problem: '', settings: '' }
+      writeFileSync(join(cache, `sync-report-${hashOf('/data/o/notes')}.json`), JSON.stringify(report))
+    })
+    expect(out).toContain('== sync with no session')
+    expect(out).toContain("  !!  the sync isn't running: it ended without stopping cleanly, last heard from 2 hours ago")
+  })
+
+  test('a notes folder that held notes and is gone needs fixing; one never used is only not there yet', () => {
+    const env = { OSTRAKON_DIR: '/data/o' }
+    const { out } = doctor(settings, 'home', env, ({ root }) => {
+      mkdirSync(join(root, 'cache'))
+      writeFileSync(join(root, 'cache/seen-x.json'), JSON.stringify({ dir: '/data/o/notes', isUsed: true }))
+    })
+    expect(out).toContain('  !!  notes folder /data/o/notes held notes before and is now missing or empty')
+    expect(doctor(settings).out).toContain("doesn't exist yet; the mod makes it on the first note")
   })
 })

@@ -28,8 +28,12 @@ usage: ostrakon <command>
   scratch      open the scratch page: a plain-text page in the terminal (ctrl+g keys,
                ctrl+s send as a note, ctrl+q quit; it saves as you type). Needs Linux or macOS
   hub          run the hub in the foreground
+  sync         keep notes in sync with the hub and the mirror folder while no Claude Code session
+               runs, in the foreground (install.sh --sync runs it as a service)
+                 --status   say how it's doing
+                 --restart  restart the service, after a change to the settings
   update       update this checkout (newest release, or pull its branch) and restart the
-               hub if it's installed; --release / --main to switch (update.sh)
+               hub and the sync if they're installed; --release / --main to switch (update.sh)
   doctor       check that everything is set up and working, and say what to fix
   version      show the version and the checkout's commit
   help         show this
@@ -108,6 +112,10 @@ case ${1:-help} in
   # The hub files issues only with the tokens in $ENV_FILE, never ones your shell exports for
   # your own use (SPEC §9.2 Filing).
   hub) shift; need_bun; unset GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; load_env filing; exec bun --config=/dev/null "$ROOT/server/hub.ts" "$@" ;;
+  sync)
+    shift
+    if [ "${1:-}" = --restart ]; then exec systemctl --user restart ostrakon-sync; fi
+    need_bun; exec bun --no-env-file --config=/dev/null "$ROOT/server/sync.ts" sync "$@" ;;
   help | -h | --help) usage ;;
   *) echo "ostrakon: unknown command: $1" >&2; usage >&2; exit 1 ;;
 esac

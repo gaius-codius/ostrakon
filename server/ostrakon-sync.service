@@ -1,0 +1,30 @@
+# systemd user unit for `ostrakon sync` (SPEC §7.4): syncs your notes with the hub and the mirror
+# folder while no Claude Code session runs. `./install.sh --sync` sets it up; by hand, from the repo:
+#   ln -sf "$PWD/bin/ostrakon" ~/.local/bin/ostrakon
+#   ln -sf "$PWD/server/ostrakon-sync.service" ~/.config/systemd/user/ostrakon-sync.service
+#   systemctl --user daemon-reload && systemctl --user enable --now ostrakon-sync
+#   loginctl enable-linger "$USER"   # keeps it running while logged out
+[Unit]
+Description=ostrakon sync (notes, with no Claude Code session)
+After=network-online.target
+
+[Service]
+# Where Claude Code's settings and your notes are, when your shell says so (CLAUDE_CONFIG_DIR,
+# OSTRAKON_DIR…): a unit doesn't see your shell. No tokens: the sync reads those from the settings.
+EnvironmentFile=-%h/.config/ostrakon-sync/env
+# Bun from mise, ~/.bun or the system, whichever is installed.
+Environment=PATH=%h/.local/share/mise/shims:%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/ostrakon sync
+Restart=on-failure
+# Longer waits each time, up to 5 minutes (systemd 254; an older one waits 5 s each time).
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=300
+# Starting again changes nothing: 1 is a sync already running, 2 is nothing set to sync.
+RestartPreventExitStatus=1 2
+# Not sandboxed like the hub: it runs as you, as a session does, and writes your notes wherever they are.
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

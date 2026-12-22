@@ -314,7 +314,7 @@ export const createSync = (adapter: SyncAdapter) => {
       // Called off when the queue emptied meanwhile; a later failure arms its own.
       if (mine !== retryGeneration) return
       isRetryScheduled = false
-      void push(io)
+      push(io).catch(error => io.warn(`push: ${String(error)}`))
     })
   }
 
@@ -360,6 +360,9 @@ export const createSync = (adapter: SyncAdapter) => {
                 const note = batch.find(sent => sent.id === id)
                 if (note) refused.set(id, { fingerprint: fingerprint(note), hub, held: held.get(id), reason })
               }
+              // On disk before anything else: a copy another process takes in, or this one's end,
+              // mustn't find the refusal unsaid (#44).
+              if (rejected.size > 0) await save(io)
               // Taken this time: an old refusal of the note is over.
               for (const note of batch) if (!rejected.has(note.id) && refused.get(note.id)?.fingerprint === fingerprint(note)) refused.delete(note.id)
               await take(io, answer.notes)

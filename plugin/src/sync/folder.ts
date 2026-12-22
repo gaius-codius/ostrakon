@@ -20,6 +20,7 @@ import type { Note } from '../../types'
 import { mergeAll, nextStamp, winner } from '../merge'
 import type { Gone, MirrorStore } from '../mirror'
 import type { StoreIO } from '../store'
+import { FolderAway } from '../store'
 import type { SyncAdapter } from './core'
 import { SyncRefused, fingerprint } from './core'
 
@@ -62,15 +63,18 @@ export const folderAdapter = (
 
   // The folder must be there. It's made the first time, when its parent exists (a vault, a Dropbox
   // folder), never with its parents. A missing parent is a drive that isn't mounted, and so is a
-  // folder this machine has seen notes in before (its mount point may still be there): both stay a
-  // problem to show rather than a new empty folder that every note would be written into.
+  // folder this machine has seen notes in before that's missing or empty (its bare mount point): both
+  // stay a problem to show rather than a new empty folder that every note would be written into.
   const ready = async (io: MirrorIO) => {
     const dir = live.root(io)
     if (dir === (await notesFolder())) throw new SyncRefused('mirror folder is the notes folder')
+    // Seen notes in before, and missing or empty now.
+    await live.checkHere(io).catch(error => {
+      throw error instanceof FolderAway ? new SyncRefused(error.message.slice(0, 80)) : error
+    })
     if (await io.exists(dir)) return
     const parent = dir.replace(/\/[^/]*$/, '') || '/'
-    const isNew = !(await live.hasHistory(io))
-    if (isNew && (await io.exists(parent)) && ((await io.mkdir(dir)) || (await io.exists(dir)))) return
+    if ((await io.exists(parent)) && ((await io.mkdir(dir)) || (await io.exists(dir)))) return
     throw new SyncRefused(`mirror folder missing: ${dir}`.slice(0, 80))
   }
 

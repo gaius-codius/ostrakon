@@ -29,7 +29,7 @@ const machine = (host: string, dir: MemDir): Machine => {
   const store = createStore()
   const mirror = mirrorOf(dir, host)
   const archived = mirrorOf(dir, host)
-  const live = createMirrorStore(MIRROR)
+  const live = createMirrorStore(MIRROR, 'mirror folder')
   const archive = createMirrorStore(`${MIRROR}/Archive`)
   const sync = createSync(
     folderAdapter(
@@ -68,6 +68,8 @@ const machine = (host: string, dir: MemDir): Machine => {
 const twoMachines = async () => {
   const dir = new MemDir()
   dir.dirs.set('/sync', 0)
+  // The person's own file: with every note gone, the folder isn't an empty mount point.
+  dir.put(`${MIRROR}/board.canvas`, '{}')
   const [office, mac] = [machine('office', dir), machine('mac', dir)]
   await office.store.loadAll(office.io)
   await mac.store.loadAll(mac.io)
@@ -80,7 +82,7 @@ const last = (m: Machine) => m.statuses[m.statuses.length - 1]
 const fileOf = (note: { id: string; text: string }) => `${MIRROR}/${titleOf(note.text) || note.id}.md`
 const nameOf = (note: { id: string; text: string }) => fileOf(note).slice(MIRROR.length + 1)
 // The mirror folder's own files (not Archive's, not _conflicts').
-const live = (dir: MemDir) => dir.names(MIRROR).filter(name => !name.includes('/'))
+const live = (dir: MemDir) => dir.names(MIRROR).filter(name => !name.includes('/') && name !== 'board.canvas')
 
 describe('folder adapter', () => {
   test('a note made on one machine reaches another through the mirror folder, as the same revision', async () => {
@@ -100,13 +102,13 @@ describe('folder adapter', () => {
     const one = await office.store.create(office.io, { text: '# Buy milk\nand bread', by: 'you', project: CC })
     const two = await office.store.create(office.io, { text: 'Buy milk', by: 'you', project: CC })
     await office.sync.pull(office.syncIO)
-    expect(dir.names(MIRROR).sort()).toEqual(['Buy milk 2.md', 'Buy milk.md'])
+    expect(live(dir).sort()).toEqual(['Buy milk 2.md', 'Buy milk.md'])
     expect(new Set([parseNote(dir.get(`${MIRROR}/Buy milk.md`) ?? '').id, parseNote(dir.get(`${MIRROR}/Buy milk 2.md`) ?? '').id])).toEqual(
       new Set([one.id, two.id]),
     )
     await office.store.change(office.io, one.id, note => ({ ...note, text: 'Something else now' }))
     await office.sync.push(office.syncIO)
-    expect(dir.names(MIRROR).sort()).toEqual(['Buy milk 2.md', 'Buy milk.md'])
+    expect(live(dir).sort()).toEqual(['Buy milk 2.md', 'Buy milk.md'])
   })
 
   test('titles: what a file system or an Obsidian link can take, never a conflict-copy name', () => {
@@ -371,16 +373,16 @@ describe('folder adapter', () => {
     expect(office.io.view[made.id]).toEqual(newer)
     expect(Object.keys(office.io.view)).toEqual([made.id])
     // Folded into the note's own file, and gone; an older copy just goes.
-    expect(dir.names(MIRROR)).toEqual([nameOf(made)])
+    expect(live(dir)).toEqual([nameOf(made)])
     expect(parseNote(dir.get(fileOf(made)) ?? '')).toEqual(newer)
     dir.put(`${MIRROR}/${made.id}.sync-conflict-20261010-101010-ABCDEF.md`, serializeNote(made))
     await office.sync.pull(office.syncIO)
-    expect(dir.names(MIRROR)).toEqual([nameOf(made)])
+    expect(live(dir)).toEqual([nameOf(made)])
     expect(office.io.view[made.id]).toEqual(newer)
     // A file the person named is theirs, conflict or not.
     dir.put(`${MIRROR}/My copy.md`, serializeNote({ ...made, text: 'mine' }))
     await office.sync.pull(office.syncIO)
-    expect(dir.names(MIRROR).sort()).toEqual([nameOf(made), 'My copy.md'].sort())
+    expect(live(dir).sort()).toEqual([nameOf(made), 'My copy.md'].sort())
   })
 
   test('a note file deleted from the mirror (in Obsidian) archives the note once it has stayed gone', async () => {
@@ -415,7 +417,7 @@ describe('folder adapter', () => {
     dir.clock += VANISH_GRACE_MS
     await office.sync.pull(office.syncIO)
     expect(office.io.view[made.id]?.status).toBe('open')
-    expect(dir.names(MIRROR)).toEqual(['New name.md'])
+    expect(live(dir)).toEqual(['New name.md'])
   })
 
   test('a note deleted while no session ran is archived by the next', async () => {
@@ -426,7 +428,7 @@ describe('folder adapter', () => {
     const later = machine('office', dir)
     await later.store.loadAll(later.io)
     await later.sync.pull(later.syncIO)
-    expect(dir.names(MIRROR)).toEqual([])
+    expect(live(dir)).toEqual([])
     dir.clock += VANISH_GRACE_MS
     await later.sync.pull(later.syncIO)
     expect(later.io.view[made.id]?.status).toBe('archived')
@@ -436,12 +438,12 @@ describe('folder adapter', () => {
     const { dir, office } = await twoMachines()
     for (let i = 0; i < 8; i++) await office.store.create(office.io, { text: `note ${i}`, by: 'you', project: CC })
     await office.sync.pull(office.syncIO)
-    const names = dir.names(MIRROR)
+    const names = live(dir)
     for (const name of names) dir.files.delete(`${MIRROR}/${name}`)
     await office.sync.pull(office.syncIO)
     dir.clock += VANISH_GRACE_MS
     await office.sync.pull(office.syncIO)
-    expect(dir.names(MIRROR).sort()).toEqual(names.sort())
+    expect(live(dir).sort()).toEqual(names.sort())
     expect(Object.values(office.io.view).every(note => note.status === 'open')).toBe(true)
     expect(dir.warnings.some(text => text.includes('8 notes went at once'))).toBe(true)
   })
@@ -468,7 +470,7 @@ describe('folder adapter', () => {
     await office.sync.pull(office.syncIO)
     await office.store.change(office.io, made.id, note => ({ ...note, text: 'changed here' }))
     await office.sync.push(office.syncIO)
-    expect(dir.names(MIRROR)).toEqual(['Readable title.md'])
+    expect(live(dir)).toEqual(['Readable title.md'])
     expect(parseNote(dir.get(renamed) ?? '').text).toBe('changed here')
 
     // Broken in the editor: the note looks gone from the mirror, but isn't written again beside it.
@@ -476,11 +478,11 @@ describe('folder adapter', () => {
     dir.put(renamed, good.replace('status: open', 'status: [broken'))
     await office.sync.pull(office.syncIO)
     await office.sync.pull(office.syncIO)
-    expect(dir.names(MIRROR)).toEqual(['Readable title.md'])
+    expect(live(dir)).toEqual(['Readable title.md'])
     dir.put(renamed, good.replace('changed here', 'mended'))
     await office.sync.pull(office.syncIO)
     expect(office.io.view[made.id]?.text).toBe('mended')
-    expect(dir.names(MIRROR)).toEqual(['Readable title.md'])
+    expect(live(dir)).toEqual(['Readable title.md'])
   })
 
   test('a mirror whose parent is missing (a drive not mounted) is a problem, with what waits to go', async () => {
@@ -641,7 +643,7 @@ describe('folder adapter', () => {
     expect(office.io.view[made.id]?.text).toBe('mac, later')
     // The failed note goes on the push's own retry (a timer in a session; called here).
     await office.sync.push(office.syncIO)
-    expect(dir.names(MIRROR)).toHaveLength(2)
+    expect(live(dir)).toHaveLength(2)
   })
 
   test("a note whose mirror file won't parse is left for the person to mend, and not sent again", async () => {
@@ -669,6 +671,20 @@ describe('folder adapter', () => {
     await later.store.loadAll(later.io)
     await expect(later.sync.pull(later.syncIO)).rejects.toThrow('mirror folder missing')
     expect(dir.names(MIRROR)).toEqual([])
+
+    // The mount point is there but bare: nothing is written onto it, and nothing archived.
+    dir.dirs.set(MIRROR, 0)
+    dir.clock += VANISH_GRACE_MS
+    await expect(later.sync.pull(later.syncIO)).rejects.toThrow('mirror folder empty')
+    await expect(later.sync.pull(later.syncIO)).rejects.toThrow('mirror folder empty')
+    expect(dir.names(MIRROR)).toEqual([])
+    expect(Object.values(later.io.view).map(note => note.status)).toEqual(['open'])
+
+    // Any file there says it's meant: the notes are written again.
+    dir.put(`${MIRROR}/board.canvas`, '{}')
+    await later.sync.pull(later.syncIO)
+    dir.clock += VANISH_GRACE_MS
+    await later.sync.pull(later.syncIO)
   })
 })
 
@@ -701,7 +717,8 @@ describe("a folder's memory between sessions", () => {
     await store.loadAll(io)
     const made = await store.create(io, { text: 'brief', by: 'you', project: CC })
     dir.files.delete(`${NOTES}/${made.id}.md`)
-    dir.dirs.set(NOTES, 0)
+    // Something else still there: an empty folder would be a drive not mounted, which says nothing.
+    dir.put(`${NOTES}/readme.txt`, 'mine')
     await store.scan(io)
     expect(memo(dir).files).toEqual({})
     expect(memo(dir).isUsed).toBe(true)

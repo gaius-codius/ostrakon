@@ -3,8 +3,8 @@
 #   ./update.sh            a checkout on a release moves to the newest release; one on a branch pulls it
 #   ./update.sh --release  move to the newest release (from a branch too)
 #   ./update.sh --main     move to main and pull it (the newest code, not yet released)
-# Then the `ostrakon` link is kept and the hub restarted if it's installed and running: after new
-# code, or when it still runs an older release than this checkout.
+# Then the `ostrakon` link is kept, and the hub and the sync restarted if they're installed and
+# running: after new code, or when one still runs an older release than this checkout.
 set -euo pipefail
 
 # All in a function: git may rewrite this file mid-run, and bash reads a script as it goes.
@@ -69,6 +69,15 @@ main() {
         systemctl --user restart ostrakon-hub
         if systemctl --user is-active --quiet ostrakon-hub; then say "hub restarted"; else say "! hub didn't come back: journalctl --user -u ostrakon-hub"; fi
       fi
+    fi
+  fi
+  # The sync with no session, the same way: its report tells the version it runs.
+  if command -v systemctl >/dev/null && systemctl --user cat ostrakon-sync >/dev/null 2>&1; then
+    systemctl --user daemon-reload
+    if systemctl --user is-active --quiet ostrakon-sync &&
+      { [ -n "$updated" ] || [[ $("$root/bin/ostrakon" sync --status 2>/dev/null) == *"it runs "* ]]; }; then
+      systemctl --user restart ostrakon-sync
+      if systemctl --user is-active --quiet ostrakon-sync; then say "sync restarted"; else say "! the sync didn't come back: journalctl --user -u ostrakon-sync"; fi
     fi
   fi
   [ -n "$updated" ] || return 0

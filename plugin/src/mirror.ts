@@ -61,8 +61,9 @@ const goneIn = (saved: unknown): Record<string, Gone> =>
     ),
   ) as Record<string, Gone>
 
-// A mirror folder's store; `dir` is the folder as resolved (src/sync/folder.ts).
-export const createMirrorStore = (dir?: string) => {
+// A mirror folder's store; `dir` is the folder as resolved (src/sync/folder.ts). `guarded` names
+// the folder that pauses while it's away (store.ts); the Archive folder may come and go.
+export const createMirrorStore = (dir?: string, guarded?: string) => {
   // file → the note it held (and that revision's stamp), for files gone since last asked
   // (takeVanished). A file another note took over is keyed `<file>\0<old id>`.
   const vanished = new Map<string, { id: string; updated: string }>()
@@ -72,7 +73,7 @@ export const createMirrorStore = (dir?: string) => {
 
   const kit = storeKit(
     dir,
-    { notesFolder: '', lockSpace: 'mirror' },
+    { notesFolder: '', lockSpace: 'mirror', ...(guarded === undefined ? {} : { guarded }) },
     {
       lost: (file, held, isTaken) => void vanished.set(isTaken ? `${file}\u0000${held.id}` : file, held),
       writeFirst: (io, note, lock) => writeNew(io, note, lock),
