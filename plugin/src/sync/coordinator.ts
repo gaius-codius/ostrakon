@@ -131,12 +131,16 @@ export const createSyncCoordinator = (store: () => Store, options: () => SyncOpt
       const path = cachePath(io, syncing)
       return (await io.exists(path)) ? await io.read(path) : undefined
     },
-    save: async text => {
+    save: async (text, isHeld) => {
       const io = await host.storeIO()
       const path = cachePath(io, syncing)
       await io.mkdirs(path.replace(/\/[^/]+$/, ''))
       const tmp = `${path}.${Math.random().toString(36).slice(2)}.tmp`
       await io.write(tmp, text)
+      if (!(await isHeld())) {
+        await io.remove(tmp).catch(() => undefined)
+        throw new Error('another session took over the cache meanwhile; saving it next round')
+      }
       const moved = await io.move(tmp, path)
       if (moved.exitCode !== 0) {
         await io.remove(tmp).catch(() => undefined)

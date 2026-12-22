@@ -37,10 +37,12 @@ export type SyncIO = {
   // Which revisions the other side holds, kept between sessions (machine-local), so the queue
   // count is right before the first pull. Several sessions share it.
   load: () => Promise<string | undefined>
-  save: (text: string) => Promise<void>
+  // `isHeld` is asked right before the file is replaced (`exclusive`).
+  save: (text: string, isHeld: () => Promise<boolean>) => Promise<void>
   // Runs `work` while no other session on this machine saves the same cache: each save reads what
   // the others wrote and writes it back with its own, so two at once would lose one's (#206).
-  exclusive: <T>(work: () => Promise<T>) => Promise<T>
+  // `isHeld` says whether the turn is still this session's: one that stalled can lose it.
+  exclusive: <T>(work: (isHeld: () => Promise<boolean>) => Promise<T>) => Promise<T>
   status: (status: SyncStatus) => Promise<void>
   warn: (text: string) => void
 }
@@ -201,7 +203,7 @@ export const createSync = (adapter: SyncAdapter) => {
   // writes it back; one that can't get its turn saves next time, all it knows still in memory.
   const save = async (io: SyncIO, isSnapshot = false) => {
     try {
-      await io.exclusive(async () => {
+      await io.exclusive(async isHeld => {
         const disk = parse(await io.load())
         const merged = !isSnapshot && disk.hub !== undefined && disk.hub === hub ? { ...disk.known, ...Object.fromEntries(known) } : Object.fromEntries(known)
         // Refusals and kept notes aren't about the hub's run: a snapshot keeps the other sessions' too.
@@ -210,7 +212,7 @@ export const createSync = (adapter: SyncAdapter) => {
         const local = await io.current().catch(() => undefined)
         adopt(disk, local)
         prune(local)
-        await io.save(JSON.stringify({ hub, known: merged, refused: Object.fromEntries(refused), kept: Object.fromEntries(kept) }))
+        await io.save(JSON.stringify({ hub, known: merged, refused: Object.fromEntries(refused), kept: Object.fromEntries(kept) }), isHeld)
       })
     } catch (error) {
       io.warn(`sync cache: ${String(error)}`)

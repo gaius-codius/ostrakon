@@ -31,6 +31,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 ### Fixed
 
 - While the notes folder is missing, the record of notes the hub refused is no longer dropped.
+- A session in a container and one outside it no longer take each other's locks while they're in use, which could lose a change to a note or to the sync record. `ostrakon doctor` showed it as `lock … was no longer ours at release`. Restart open sessions to get the fix: one from before it still takes locks (SPEC §6.2).
 - Two sessions started with different time zones (`TZ`) no longer take each other's note locks. Each lock now also records its owner's start time in UTC (SPEC §6.2).
 - A note the hub refused (over 64 KB) is no longer sent to it again at every session start or mod reload; it goes again once it changes, or with another hub.
 - An edit the hub refused is no longer lost when a newer copy of the note arrives (say the phone fixed a typo in the hub's older copy): the refused text is saved as a new note first, and the pane's footer says `edit kept as a new note`.

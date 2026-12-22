@@ -340,3 +340,44 @@ test('a refusal is on disk before the push that got it is done (#44)', async () 
   const name = dir.names(CACHE).find(file => file.startsWith('sync-hub-') && file.endsWith('.json'))
   expect(Object.keys((JSON.parse(dir.get(`${CACHE}/${name}`) ?? '{}') as { refused?: object }).refused ?? {})).toEqual([note.id])
 })
+
+test('a session that lost its turn while saving the sync cache leaves it alone, and saves it next time (#216)', async () => {
+  const dir = new MemDir()
+  const io = memIO(dir)
+  const store = createStore()
+  await store.loadAll(io)
+  const note = await store.create(io, { text: 'one', by: 'you', project: CC })
+  const fetch: Fetch = async (_url, init) => {
+    const notes = init.method === 'POST' ? (JSON.parse(init.body ?? '{}') as { notes: Note[] }).notes : []
+    return { status: 200, ok: true, text: JSON.stringify({ notes, cursor: '0', hub: 'h1' }) }
+  }
+  const lock = () => [...dir.files.keys()].find(path => /\/locks\/cache-[^/.]+\/owner$/.test(path))
+  const saved = () => dir.names(CACHE).filter(file => file.startsWith('sync-hub-'))
+  // Another session takes the lock over while the new cache is being written beside the old one.
+  let isTaken = true
+  const { write } = io
+  io.write = async (path, text) => {
+    await write(path, text)
+    const owner = lock()
+    if (isTaken && path.endsWith('.tmp') && path.includes('/sync-hub-') && owner) dir.put(owner, 'another 1 x\n')
+  }
+  const s = session(io, { hubUrl: 'http://hub', hubToken: 't' }, fetch)
+  await s.store.loadAll(io)
+  await s.sync.start()
+  await s.tick()
+  expect(saved()).toEqual([])
+  isTaken = false
+  const owner = lock()
+  if (owner) {
+    dir.files.delete(owner)
+    dir.files.delete(`${owner}.v2`)
+    dir.dirs.delete(owner.replace(/\/owner$/, ''))
+  }
+  await s.tick()
+  await s.tick()
+  expect(
+    saved()
+      .map(name => dir.get(`${CACHE}/${name}`))
+      .join(),
+  ).toContain(note.id)
+})

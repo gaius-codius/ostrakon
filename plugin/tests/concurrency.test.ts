@@ -6,7 +6,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Note } from '../types'
 import { parseNote, serializeNote } from '../src/frontmatter'
 import { mergeAll } from '../src/merge'
-import { createStore } from '../src/store'
+import { createStore, spaceOf } from '../src/store'
 import { MemDir, memIO } from './memdir'
 
 const DIR = '/data/ostrakon/notes'
@@ -766,13 +766,18 @@ describe('lock owners across time zones and versions (#210)', () => {
   test('another version’s lock is kept while its owner runs, whatever its start says', async () => {
     const { dir, io, store, id } = await setUp()
     dir.running.set(7, { started: 'Tue', utc: 'Tue' })
-    plant(dir, id, 'tok 7 Mon\n', 'ostrakon-lock 3\nwhatever comes next\n')
+    plant(dir, id, 'tok 7 Mon\n', 'ostrakon-lock 4\nwhatever comes next\n')
     expect(await changed(store, io, id)).toContain('being changed')
   })
 
-  test('another version’s lock is freed once its owner has exited', async () => {
+  test('another version’s lock is freed once its owner looks gone and it’s over a minute old', async () => {
     const { dir, io, store, id } = await setUp()
-    plant(dir, id, 'tok 7 Mon\n', 'ostrakon-lock 3\nwhatever comes next\n')
+    io.sleep = async ms => {
+      dir.clock += ms
+    }
+    plant(dir, id, 'tok 7 Mon\n', 'ostrakon-lock 4\nwhatever comes next\n')
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.clock += 60_000
     expect(await changed(store, io, id)).toBe('saved')
   })
 
@@ -847,8 +852,269 @@ describe('lock owners across time zones and versions (#210)', () => {
     }
     expect(await changed(store, io, id)).toBe('saved')
     expect(seen.owner).toMatch(/^\w+ 1 Mon-Dec-21-21:57:21-2026\n$/)
-    expect(seen.v2).toMatch(/^ostrakon-lock 2\n\w+ 1 Mon-Dec-21-10:57:21-2026\n$/)
+    expect(seen.v2).toMatch(/^ostrakon-lock 3\n\w+ 1 Mon-Dec-21-10:57:21-2026 -\n$/)
     expect(seen.owner?.split(' ')[0]).toBe(seen.v2?.split('\n')[1]?.split(' ')[0])
     expect(dir.names(LOCKS)).toEqual([])
+  })
+})
+
+describe('lock owners in other process namespaces (#216)', () => {
+  // Outside (`host`), process 7 runs. In container `a`, process 1 does, and in `b` another process 1.
+  // Each sees only its own, as `ps` does.
+  const setUp = async (space: string) => {
+    const dir = new MemDir()
+    dir.spaces.set(
+      'host',
+      new Map([
+        [1, { started: 'init', utc: 'init' }],
+        [7, { started: 'L7', utc: 'U7' }],
+      ]),
+    )
+    dir.spaces.set('a', new Map([[1, { started: 'La', utc: 'Ua' }]]))
+    dir.spaces.set('b', new Map([[1, { started: 'Lb', utc: 'Ub' }]]))
+    const io = memIO(dir, { pid: space === 'host' ? 7 : 1, space })
+    // Waiting takes time, as it does outside a test.
+    io.sleep = async ms => {
+      dir.clock += ms
+    }
+    const store = createStore()
+    await store.loadAll(io)
+    const made = await store.create(io, { text: 'original', by: 'you', project: CC })
+    return { dir, io, store, id: made.id, path: `${LOCKS}/${made.id}` }
+  }
+  const HELD = {
+    host: ['tok 7 L7\n', 'ostrakon-lock 3\ntok 7 U7 host\n'],
+    a: ['tok 1 La\n', 'ostrakon-lock 3\ntok 1 Ua a\n'],
+  } as const
+  const locksIn = (dir: MemDir) => [...dir.dirs.keys(), ...dir.files.keys()].filter(path => path.startsWith(LOCKS))
+  // As `plant`, at a path of its own.
+  const hold = (dir: MemDir, path: string, [owner, v2]: readonly [string, string]) => {
+    dir.dirs.set(path, dir.clock)
+    dir.files.set(`${path}/owner.v2`, { text: v2, mtimeMs: dir.clock })
+    dir.files.set(`${path}/owner`, { text: owner, mtimeMs: dir.clock })
+  }
+
+  for (const [here, there, says] of [
+    ['a', 'host', 'a container never takes a lock held outside it'],
+    ['host', 'a', 'a session outside never takes a container’s lock'],
+    ['b', 'a', 'two containers never take each other’s'],
+  ] as const) {
+    test(`${says}, until it’s over a minute old`, async () => {
+      const { dir, io, store, id, path } = await setUp(here)
+      hold(dir, path, HELD[there])
+      expect(await changed(store, io, id)).toContain('being changed')
+      dir.clock += 50_000
+      expect(await changed(store, io, id)).toContain('being changed')
+      dir.clock += 10_000
+      expect(await changed(store, io, id)).toBe('saved')
+      expect(locksIn(dir)).toEqual([])
+    })
+  }
+
+  test('a lock old at once (the machine was suspended) stays with an owner that carries on', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, HELD.host)
+    dir.clock += 8 * 3_600_000
+    // The owner finishes on this session's 39th look, and another session outside takes the lock.
+    let looks = 0
+    io.sleep = async ms => {
+      dir.clock += ms
+      looks += 1
+      if (looks === 39) hold(dir, path, ['new 7 L7\n', 'ostrakon-lock 3\nnew 7 U7 host\n'])
+    }
+    expect(await changed(store, io, id)).toContain('being changed')
+    expect(dir.get(`${path}/owner`)).toBe('new 7 L7\n')
+  })
+
+  test('a suspend in the middle of a wait starts the count again', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, HELD.host)
+    dir.clock += 61_000
+    // Asleep after 38 looks; the owner, awake again too, finishes 38 looks later.
+    let looks = 0
+    io.sleep = async ms => {
+      dir.clock += ms
+      looks += 1
+      if (looks === 38) dir.clock += 8 * 3_600_000
+      if (looks === 76) hold(dir, path, ['new 7 L7\n', 'ostrakon-lock 3\nnew 7 U7 host\n'])
+    }
+    expect(await changed(store, io, id)).toContain('being changed')
+    expect(dir.get(`${path}/owner`)).toBe('new 7 L7\n')
+  })
+
+  test('in one namespace a dead owner’s lock is freed at once, and a live one’s never', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, ['tok 9 L9\n', 'ostrakon-lock 3\ntok 9 U9 a\n'])
+    io.sleep = async () => undefined
+    const before = dir.clock
+    expect(await changed(store, io, id)).toBe('saved')
+    expect(dir.clock - before).toBeLessThan(60_000)
+    hold(dir, path, HELD.a)
+    dir.clock += 24 * 3_600_000
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('recoverers that died in other namespaces don’t strand the lock, even for a session that tries once', async () => {
+    const { dir, io, store, id, path } = await setUp('b')
+    hold(dir, path, HELD.a)
+    hold(dir, `${path}.recovering-tok`, ['dead 7 L7\n', 'ostrakon-lock 3\ndead 7 U7 host\n'])
+    hold(dir, `${path}.recovering-dead`, ['gone 1 La\n', 'ostrakon-lock 3\ngone 1 Ua a\n'])
+    dir.clock += 61_000
+    expect(await changed(store, io, id)).toBe('saved')
+    expect(locksIn(dir)).toEqual([])
+  })
+
+  test('a live recoverer’s guard in another namespace is left alone', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, ['tok 9 L9\n', 'ostrakon-lock 3\ntok 9 U9 a\n'])
+    hold(dir, `${path}.recovering-tok`, ['rec 7 L7\n', 'ostrakon-lock 3\nrec 7 U7 host\n'])
+    expect(await changed(store, io, id)).toContain('being changed')
+    expect(dir.get(`${path}.recovering-tok/owner`)).toBe('rec 7 L7\n')
+  })
+
+  test('where a namespace can’t be told, a lock whose owner looks alive is kept, and any other waited out', async () => {
+    for (const [mark, isSure] of [
+      ['?', true],
+      ['a', false],
+    ] as const) {
+      const { dir, io, store, id, path } = await setUp('a')
+      if (!isSure) io.processSpace = async () => undefined
+      const fresh = isSure ? store : createStore()
+      hold(dir, path, ['tok 1 La\n', `ostrakon-lock 3\ntok 1 Ua ${mark}\n`])
+      dir.clock += 3_600_000
+      expect(await changed(fresh, io, id)).toContain('being changed')
+      dir.dirs.delete(path)
+      hold(dir, path, ['tik 9 L9\n', `ostrakon-lock 3\ntik 9 U9 ${mark}\n`])
+      expect(await changed(fresh, io, id)).toContain('being changed')
+      dir.clock += 60_000
+      expect(await changed(fresh, io, id)).toBe('saved')
+    }
+  })
+
+  test('a lock whose owner.v2 can’t be read isn’t taken from a live owner in another namespace', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, HELD.host)
+    const read = io.read
+    io.read = async file => (file === `${path}/owner.v2` ? Promise.reject(new Error('EACCES')) : read(file))
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('a lock whose files disagree is kept while `owner` names a process running here', async () => {
+    const { dir, io, store, id, path } = await setUp('host')
+    hold(dir, path, ['mine 7 L7\n', 'ostrakon-lock 3\ntok 1 Ua a\n'])
+    dir.clock += 3_600_000
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.spaces.get('host')?.delete(7)
+    dir.spaces.get('host')?.set(8, { started: 'L8', utc: 'U8' })
+    expect(await changed(createStore(), { ...io, processId: async () => 8 }, id)).toBe('saved')
+  })
+
+  test('two waiters in one session wait as long as one', async () => {
+    const { dir, io, store, path } = await setUp('a')
+    hold(dir, path, HELD.host)
+    dir.clock += 3_600_000
+    const start = dir.clock
+    // Time passes for both at once: each wait ends 25 ms after it began.
+    const waits: { at: number; wake: () => void }[] = []
+    io.sleep = ms => new Promise<void>(wake => void waits.push({ at: dir.clock + ms, wake }))
+    // When this session first moves to clear the lock.
+    let clearedAt = 0
+    const { mkdir } = io
+    io.mkdir = async made => {
+      if (made.includes('.recovering-')) clearedAt ||= dir.clock
+      return mkdir(made)
+    }
+    let isOver = false
+    const name = path.slice(LOCKS.length + 1)
+    const both = [1, 2].map(() => store.exclusive(io, name, async () => (isOver ||= true), 'busy'))
+    for (let i = 0; i < 5000 && !isOver; i++) {
+      await settle()
+      if (i % 2 === 0) dir.clock += 12
+      for (const wait of waits.splice(0)) {
+        if (wait.at > dir.clock) waits.push(wait)
+        else wait.wake()
+      }
+    }
+    expect(isOver).toBe(true)
+    expect(clearedAt - start).toBeGreaterThanOrEqual(1000)
+    io.sleep = async () => undefined
+    for (const wait of waits) wait.wake()
+    await Promise.all(both)
+  })
+
+  test('an owner whose lock is cleared as it takes it is refused, never half in', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, HELD.host)
+    dir.clock += 61_000
+    // Another session outside, about to write under a lock it takes just before this one moves it.
+    const other = memIO(dir, { pid: 7, space: 'host' })
+    const theirs = createStore()
+    await theirs.loadAll(other)
+    let writing: Promise<string> | undefined
+    let goOn = () => {}
+    const cleared = new Promise<void>(resolve => (goOn = resolve))
+    const { write } = other
+    other.write = async (file, text) => {
+      if (file.endsWith('.tmp')) await cleared
+      await write(file, text)
+    }
+    const move = io.move
+    io.move = async (from, to) => {
+      if (from === path && to.includes('.abandoned-') && !writing) {
+        for (const file of ['owner', 'owner.v2']) dir.files.delete(`${path}/${file}`)
+        dir.dirs.delete(path)
+        writing = theirs
+          .change(other, id, note => ({ ...note, text: 'theirs' }))
+          .then(
+            () => 'saved',
+            (e: Error) => e.message,
+          )
+        await settle()
+        expect(dir.get(`${path}/owner`)).toContain(' 7 L7')
+      }
+      return move(from, to)
+    }
+    expect(await changed(store, io, id)).toBe('saved')
+    goOn()
+    expect(await writing).toContain('taken over')
+    expect(onDisk(dir, id).text).toBe('changed')
+    expect(locksIn(dir)).toEqual([])
+  })
+
+  test('after the clock is set back, a lock is as old as this session has known it', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, HELD.host)
+    dir.clock -= 2 * 3_600_000
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.clock += 50_000
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.clock += 10_000
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
+  test('a clock set back by about a minute doesn’t double the wait', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    hold(dir, path, HELD.host)
+    dir.clock -= 62_000
+    expect(await changed(store, io, id)).toContain('being changed')
+    dir.clock += 60_000
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
+  test('a lock from before namespaces were named is judged as before', async () => {
+    const { dir, io, store, id, path } = await setUp('a')
+    io.sleep = async () => undefined
+    hold(dir, path, ['tok 9 L9\n', 'ostrakon-lock 2\ntok 9 U9\n'])
+    expect(await changed(store, io, id)).toBe('saved')
+    hold(dir, path, ['tok 1 La\n', 'ostrakon-lock 2\ntok 1 Ua\n'])
+    dir.clock += 3_600_000
+    expect(await changed(store, io, id)).toContain('being changed')
+  })
+
+  test('a process namespace’s name', () => {
+    expect(spaceOf('pid:[4026531836]\n', true)).toBe('4026531836')
+    expect(spaceOf(undefined, false)).toBe('-')
+    expect(spaceOf(undefined, true)).toBeUndefined()
+    expect(spaceOf('nonsense', true)).toBeUndefined()
   })
 })

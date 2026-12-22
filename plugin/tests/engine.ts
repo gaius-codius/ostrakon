@@ -50,6 +50,8 @@ export const engineOver = (on: On, dir: MemDir) => {
         return ran(0)
       case 'sh':
         return ran(0, '4242\n')
+      case 'readlink':
+        return last === '/proc/self/ns/pid' ? ran(0, 'pid:[4026531836]\n') : ran(1)
       case 'uname':
         return ran(0, 'office\n')
       case 'git': {

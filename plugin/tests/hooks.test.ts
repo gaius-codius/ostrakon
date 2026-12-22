@@ -2014,5 +2014,5 @@ test('a lock the mod takes names its owner as the session’s zone prints its st
   await $.tool.call({ tool: archive, id: '01JA7K2M3Q9X4ZB6C8D0EFGH01' } as never)
   expect(noteIn(dir, '01JA7K2M3Q9X4ZB6C8D0EFGH01').status).toBe('archived')
   expect(owners.some(text => /^\w+ 4242 Mon-Dec-21-21:57:21-2026\n$/.test(text))).toBe(true)
-  expect(owners.some(text => /^ostrakon-lock 2\n\w+ 4242 Mon-Dec-21-10:57:21-2026\n$/.test(text))).toBe(true)
+  expect(owners.some(text => /^ostrakon-lock 3\n\w+ 4242 Mon-Dec-21-10:57:21-2026 4026531836\n$/.test(text))).toBe(true)
 })

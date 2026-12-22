@@ -111,7 +111,7 @@ const machine = (host: string, dir = new MemDir(), cache: Cache = {}): Machine =
       cache.turn = new Promise<void>(resolve => (done = resolve))
       await before
       try {
-        return await work()
+        return await work(async () => true)
       } finally {
         done()
       }
@@ -1047,11 +1047,11 @@ describe('two sessions saving the sync cache at once (#206)', () => {
     const isWaiting = new Promise<void>(resolve => (reached = resolve))
     const gate = new Promise<void>(resolve => (release = resolve))
     const save = m.sync.save
-    m.sync.save = async text => {
+    m.sync.save = async (text, isHeld) => {
       m.sync.save = save
       reached()
       await gate
-      await save(text)
+      await save(text, isHeld)
     }
     return { isWaiting, release }
   }
