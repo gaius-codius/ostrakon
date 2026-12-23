@@ -1,0 +1,32 @@
+{
+  "name": "ostrakon-phone",
+  "private": true,
+  "description": "The ostrakon phone app for iPhone and Android, built with Expo (docs/DESIGN.md §10)",
+  "main": "expo-router/entry",
+  "scripts": {
+    "start": "expo start --go",
+    "typecheck": "tsc -p .",
+    "bundle": "expo export --platform android --platform ios --output-dir .expo/bundle"
+  },
+  "dependencies": {
+    "@expo/ui": "~58.2.1",
+    "expo": "~58.1.5",
+    "expo-constants": "~58.0.16",
+    "expo-linking": "~58.0.18",
+    "expo-router": "~58.1.2",
+    "expo-status-bar": "~58.0.6",
+    "expo-symbols": "~58.0.5",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-gesture-handler": "~3.3.0",
+    "react-native-reanimated": "4.7.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-screens": "~4.31.0",
+    "react-native-worklets": "0.13.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.3",
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
+  }
+}

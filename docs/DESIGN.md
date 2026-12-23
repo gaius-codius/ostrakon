@@ -1,10 +1,10 @@
 # Ostrakon design system
 
-Version: 6.6.0
+Version: 6.7.0
 
-What the terminal mod (the pane, the band and the prompt hint, in `plugin/`) and the phone (`server/public/`) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the phone.
+What the terminal mod (the pane, the band and the prompt hint, in `plugin/`), the phone's web app (`server/public/`) and the phone app (`phone/`, §10) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the web app, `phone/src/theme.ts` for the phone app. Where a section says "the phone", it means the web app; §10 says what the phone app does.
 
-To change the design, change the code and this file in the same commit, bump `Version:`, and add a changelog entry (§11) that says what changed and why. `tools/check.sh` and CI run `tools/check-design.ts`, which fails when a table marked `<!-- check: … -->` disagrees with the code, when the design values change without a new entry, or when an entry has no reason.
+To change the design, change the code and this file in the same commit, bump `Version:`, and add a changelog entry (§12) that says what changed and why. `tools/check.sh` and CI run `tools/check-design.ts`, which fails when a table marked `<!-- check: … -->` disagrees with the code, when the design values change without a new entry, or when an entry has no reason.
 
 ## 1. Principles
 
@@ -304,13 +304,101 @@ Things that move: the phone's swipe, sheets, drawers and the editor (rise over a
 | `look.ts WIDTH.footerPairs` | 4 | key pairs in the footer kept ahead of the legend; more show when the width allows |
 | `look.ts TEXT.harvestHintTimes` | 3 | harvests that show the hint line |
 
-## 10. Not covered
+## 10. The phone app
+
+The app for iPhone and Android (`phone/`, built with Expo). It should feel like an app made for that phone, and still be recognisably ostrakon: **the phone's own controls, ostrakon's colours, words and marks.** The app's first screen is a style page that draws everything below, so a change can be seen in light, dark and large text.
+
+### What comes from where
+
+| Thing | From |
+|---|---|
+| Colours, project colours, symbols, words, swipe distances | ostrakon: §2 to §7, the same as the web app |
+| Font, headers, search field, toolbars, sheets, menus, page transitions, keyboard | the phone |
+| Cards, note rows, buttons, spacing, type sizes | this section |
+
+**Use the phone's control when it has one.** Make our own only for what the phone doesn't have: a note row, a project heading, a refused note.
+
+### Values
+
+`phone/src/theme.ts` holds them. Its colours are the web app's tokens (§4) by the same names, so `--text-soft` is `textSoft`; the checker fails if one differs. A screen never holds a colour, size or gap of its own: a missing one is added there and here first.
+
+Text is size / line height / weight.
+
+<!-- check: native -->
+| Value | Is | Use |
+|---|---|---|
+| `TYPE.title` | `28 / 34 / 700` | a page's own title where the phone's header doesn't draw one |
+| `TYPE.reading` | `20 / 29 / 400` | one note, open on its own page |
+| `TYPE.body` | `17 / 22 / 400` | note text in the list, fields, sentences |
+| `TYPE.label` | `17 / 22 / 600` | the primary button |
+| `TYPE.heading` | `15 / 20 / 600` | a project's name, quiet buttons, the offline line |
+| `TYPE.meta` | `13 / 18 / 400` | age, where a note came from, a refusal's reason |
+| `SPACE.xs` | `4` | a line and the detail under it |
+| `SPACE.s` | `8` | a heading and its card; an icon and its word |
+| `SPACE.m` | `12` | above and below a row's text |
+| `SPACE.l` | `16` | inside a card; between unlike things |
+| `SPACE.xl` | `24` | between projects |
+| `SPACE.gutter` | `16` | content and the screen's edge, on every screen |
+| `RADIUS.card` | `22` | cards on iPhone |
+| `RADIUS.cardAndroid` | `16` | cards on Android |
+| `RADIUS.control` | `12` | quiet buttons |
+| `RADIUS.pill` | `999` | the primary button, dots |
+| `SIZE.target` | `44` | the least height of anything tapped |
+| `SIZE.button` | `48` | the least height of the primary button |
+| `SIZE.floating` | `56` | the least height of New note on Android |
+| `SIZE.icon` | `22` | icons on their own |
+| `SIZE.iconSmall` | `18` | icons beside a word |
+| `SIZE.dot` | `10` | a project's dot |
+| `MOTION.archivePx` | `80` | as `app.js ARCHIVE_PX` (§7) |
+| `MOTION.flickPxPerS` | `500` | as `app.js FLICK_PX_PER_MS`, per second |
+| `MOTION.flickMinPx` | `24` | as `app.js FLICK_MIN_PX` |
+
+### Parts
+
+| Part | Use it for | Rules |
+|---|---|---|
+| Primary button | the one thing a screen is for | At most one on a screen, in the accent. Off, it is grey, never a faded accent. |
+| New note | writing a note, from the list | iPhone: in the bottom bar. Android: floats at the bottom right with its label, and the list leaves room under its last row. |
+| Quiet button | everything else | Grey fill, no border. |
+| Project group | a project's notes | Dot and name above one card. Never a card inside a card. |
+| Note row | a note in a list | Three lines of text at most, then where it's from and its age. The whole row opens the note, so it has no arrow or `⋯`. |
+| Offline line | the hub can't be reached | Under the title, in the warning colour. While sync works it isn't there. |
+| Refused note | a note the hub wouldn't take | The only thing on the error colour. Says why, and `Only this phone has it.` |
+| Icon | an action, beside its word | Apple's symbols on iPhone, Google's on Android, each named once in `phone/src/ui/icon.tsx`. |
+
+**The accent** is for New note, the primary button and `◆`. Nothing else, so it keeps meaning "act" or "from Claude".
+
+### Where the two phones differ
+
+| Thing | iPhone | Android |
+|---|---|---|
+| Search | in the bottom bar beside New note (iOS 26 and later), else under the title | at the top |
+| New note | an icon in the bottom bar; opens a sheet | a floating button with its label; opens a full page |
+| Card corners | 22 | 16 |
+| Page title | large, shrinks as the list scrolls | Android's own header |
+
+Everything else is the same on both.
+
+### Each screen is checked for
+
+- light and dark;
+- the largest text size: nothing cut off, buttons grow taller;
+- nothing to show, loading, offline, a refused note, and a very long note;
+- VoiceOver or TalkBack: every control has a name, and a row reads as one sentence;
+- the phone's Reduce Motion setting: nothing slides.
+
+## 11. Not covered
 
 Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing is in `look.ts` `WIDTH` and the renders (`tools/screens`); the phone's in `style.css`.
 
-## 11. Changelog
+## 12. Changelog
 
 Newest first. Each entry is a heading `### <version> — <YYYY-MM-DD>`, then one or more `- Change:` lines and one or more `- Why:` lines. The newest entry ends with `Fingerprint: <hash>` of the design values in the code (`bun tools/check-design.ts --fingerprint` prints it). Versions: major when a meaning changes or something goes (a glyph means something else, a colour role moves); minor when something is added; patch for a value tweak or a doc fix. Entries are never removed.
+
+### 6.7.0 — 2026-12-23
+- Change: The phone app (`phone/`) joins the design system: §10 has its type, spacing, sizes and parts, and which things come from the phone and which from ostrakon. Its colours are the web app's tokens, held to them by the checker. The changelog moves to §12.
+- Why: The phone app is a third place that draws ostrakon. Written down before its screens, its values can't drift from the web app's or from one screen to the next.
+Fingerprint: 2a4c15d0cf6b
 
 ### 6.6.0 — 2026-12-02
 - Change: The footer gains a status in the warning colour, `edit kept as a new note` (`N edits kept as new notes`), after the hub's and the mirror's. Those two are now separate statuses, each cut with its own `· N queued`; one after the first that can't keep its count goes whole. The statuses take more than half the line when that keeps each to its 24 columns, and `(N hidden)` after the picks goes before a refusal's count does. New copy in §6.

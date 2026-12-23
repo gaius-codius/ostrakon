@@ -1,0 +1,15 @@
+{
+  "expo": {
+    "name": "Ostrakon",
+    "slug": "ostrakon",
+    "scheme": "ostrakon",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "../server/public/icon-512.png",
+    "ios": { "bundleIdentifier": "io.github.gaiuscodius.ostrakon" },
+    "android": { "package": "io.github.gaiuscodius.ostrakon" },
+    "plugins": ["expo-router"],
+    "experiments": { "typedRoutes": false }
+  }
+}
