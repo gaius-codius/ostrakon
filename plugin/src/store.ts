@@ -122,8 +122,9 @@ const RECENT_MS = 3000
 // Every this many polls, every file is read again whatever its listing says.
 const FULL_RESCAN_EVERY = 30
 // A lock directory with no owner file is left by a crash between creating it and naming the owner
-// (microseconds), or a process that stalled there: past half this long, one no longer names it (take).
+// (microseconds), or by a process that stalled there, which gives up naming it well before this.
 const OWNERLESS_LOCK_MS = 60_000
+const NAMING_MS = 10_000
 // A lock from another process namespace (a container, or the machine outside this one) can't be
 // judged by its process id: `ps` here says a live owner is gone. It's freed only once it's older
 // than this, long past any change to a note, and has then been seen held by the same owner on this
@@ -631,41 +632,48 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     return true
   }
 
-  // Whether a lock folder this process made at `since`, and is still naming, is still its own (#215).
-  // Another can have cleared it, and taken it anew, only once it was over a minute old. So before that
-  // it is, unless it's gone or names another (the clock may have been set back); after that, only if
-  // this process's whole `owner.v2` is in it (`isNamed`). An empty folder that old may be the next
+  // Whether so little time has passed since this process made a lock folder that it's its own for sure:
+  // another can clear it, and make it anew, only once it's a minute old (#215). Not after the clock was
+  // set back.
+  const isJustMade = async (io: StoreIO, since: number) => {
+    const age = (await io.now()) - since
+    return age >= 0 && age <= NAMING_MS
+  }
+
+  // Whether a lock folder this process made at `since`, and is still naming, is still its own. Once it
+  // has its `owner.v2` there (`isNamed`), that says so; without it, an empty folder may be the next
   // owner's, about to be named. A name cut short is this process's own failed write.
   const isStillOurs = async (io: StoreIO, path: string, owner: Owner, since: number, isNamed: boolean) => {
     const [v2, v1] = await Promise.all(['owner.v2', 'owner'].map(name => io.read(`${path}/${name}`).catch(() => undefined)))
     if (!(owner.v2 ?? '').startsWith(v2 ?? '') || !owner.v1.startsWith(v1 ?? '')) return false
     if (isNamed && v2 === owner.v2) return true
-    if ((await io.now()) - since > OWNERLESS_LOCK_MS / 2) return false
-    return io.exists(isNamed ? `${path}/owner.v2` : path).catch(() => true)
+    return (await isJustMade(io, since)) && io.exists(isNamed ? `${path}/owner.v2` : path).catch(() => true)
   }
 
   // Creates `path` as a lock owned by this process: true when this call got it. `owner.v2` first:
   // a reader that finds only it reads it, and an older version waits out an ownerless lock's grace.
   // It looks right before each write whether the folder is still its own, and otherwise leaves it as
-  // it is: only a stall of over a minute between such a look and its write goes unseen.
+  // it is: only a stall of most of a minute right between such a look and its write goes unseen.
   const take = async (io: StoreIO, path: string, owner: Owner) => {
     const since = await io.now()
     if (!(await io.mkdir(path))) return false
     let isNamed = false
     try {
-      if (!(await isStillOurs(io, path, owner, since, isNamed))) return false
+      // By the time alone: reading here would leave a process killed meanwhile more time to leave a
+      // lock that names nobody, which holds its note up for a minute.
+      if (!(await isJustMade(io, since))) return false
       if (owner.v2 !== undefined) {
         await io.write(`${path}/owner.v2`, owner.v2)
         isNamed = true
         if (!(await isStillOurs(io, path, owner, since, isNamed))) return false
       }
       await io.write(`${path}/owner`, owner.v1)
+      return true
     } catch (error) {
       if (!(await isStillOurs(io, path, owner, since, isNamed))) return false
       if (!(await clearLock(io, path, 'unowned'))) io.warn(`couldn't roll back lock ${path}`)
       throw new StorageError(`couldn't lock ${path}: ${message(error)}`)
     }
-    return true
   }
 
   const giveBack = async (io: StoreIO, lock: Lock) => {

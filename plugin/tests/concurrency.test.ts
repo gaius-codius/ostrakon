@@ -1185,11 +1185,12 @@ describe('edits in the same tick as the store’s own write (#215)', () => {
     const move = io.move
     io.move = async (from, to) => {
       const moved = await move(from, to)
-      editInTick(dir, to, 'new one', 'edited')
+      if (to.startsWith(DIR)) editInTick(dir, to, 'new one', 'edited')
       return moved
     }
     const saved = await store.create(io, { text: 'new one', by: 'you', project: CC })
     io.move = move
+    expect(dir.warnings).toEqual([])
     await store.scan(io)
     expect(io.view[saved.id]?.text).toBe('edited')
     expect((io.view[saved.id]?.updated ?? '') > saved.updated).toBe(true)
@@ -1255,7 +1256,7 @@ describe('what the store knows of its own writes (#215)', () => {
     expect(io.view[made.id]?.updated).toBe(saved.updated)
   })
 
-  test('an older write of its own that comes back in other bytes never outranks what came since', async () => {
+  test('an older write of its own that comes back in other bytes keeps its stamp, so it can’t outrank what came since', async () => {
     const { dir, io, store, made, path } = await setUp()
     const old = dir.get(path) ?? ''
     dir.put(path, serializeNote({ ...made, text: 'newer', updated: new Date(dir.clock + 1000).toISOString() }))
@@ -1313,23 +1314,25 @@ describe('a process that stalls while naming its lock (#215)', () => {
     const names = () => [dir.get(`${path}/owner`), dir.get(`${path}/owner.v2`)]
     return { dir, io, store, id: made.id, path, pass, names }
   }
-  const stallAfterMkdir = (io: ReturnType<typeof memIO>, path: string, meanwhile: () => void) => {
+  const stallAfterMkdir = (dir: MemDir, io: ReturnType<typeof memIO>, path: string, meanwhile: () => void, ms = 61_000) => {
     const mkdir = io.mkdir
     io.mkdir = async made => {
       const isMade = await mkdir(made)
       if (made === path && isMade) {
         io.mkdir = mkdir
+        dir.clock += ms
         meanwhile()
       }
       return isMade
     }
   }
-  const stallAfterV2 = (io: ReturnType<typeof memIO>, path: string, meanwhile: () => void) => {
+  const stallAfterV2 = (dir: MemDir, io: ReturnType<typeof memIO>, path: string, meanwhile: () => void) => {
     const write = io.write
     io.write = async (to, text) => {
       await write(to, text)
       if (to !== `${path}/owner.v2`) return
       io.write = write
+      dir.clock += 61_000
       meanwhile()
     }
   }
@@ -1341,7 +1344,7 @@ describe('a process that stalls while naming its lock (#215)', () => {
     for (const files of [['owner', 'owner.v2'], ['owner.v2'], ['owner']] as const)
       test(`${when}: the next owner’s ${files.join(' and ')} stays, and nothing is saved`, async () => {
         const { dir, io, store, id, path, pass, names } = await setUp()
-        stall(io, path, () => pass(files))
+        stall(dir, io, path, () => pass(files))
         expect(await changed(store, io, id)).toContain('being changed')
         expect(names()).toEqual([files.some(name => name === 'owner') ? OTHER[0] : undefined, files.some(name => name === 'owner.v2') ? OTHER[1] : undefined])
         expect(onDisk(dir, id).text).toBe('original')
@@ -1349,7 +1352,7 @@ describe('a process that stalls while naming its lock (#215)', () => {
 
   test('between its two names, a folder made anew and not named yet is left to its maker', async () => {
     const { dir, io, store, id, path, pass, names } = await setUp()
-    stallAfterV2(io, path, () => pass([]))
+    stallAfterV2(dir, io, path, () => pass([]))
     expect(await changed(store, io, id)).toContain('being changed')
     expect(names()).toEqual([undefined, undefined])
     expect(onDisk(dir, id).text).toBe('original')
@@ -1367,7 +1370,7 @@ describe('a process that stalls while naming its lock (#215)', () => {
         if (to.startsWith(`${path}/`) && !dir.dirs.has(path)) strays += 1
         return write(to, text)
       }
-      stall(io, path, () => {
+      stall(dir, io, path, () => {
         for (const name of ['owner', 'owner.v2']) dir.files.delete(`${path}/${name}`)
         dir.dirs.delete(path)
       })
@@ -1411,6 +1414,35 @@ describe('a process that stalls while naming its lock (#215)', () => {
     expect(onDisk(dir, id).text).toBe('original B A')
   })
 
+  test('a stall of ten seconds before its first name: it leaves the folder, and has the lock once that is old', async () => {
+    const { dir, io, store, id, path } = await setUp()
+    stallAfterMkdir(dir, io, path, () => {}, 11_000)
+    expect(await changed(store, io, id)).toContain('being changed')
+    expect(dir.names(path)).toEqual([])
+    dir.clock += 50_000
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
+  test('a clock set back during the stall never makes the folder look just made', async () => {
+    const { dir, io, store, id, path, pass, names } = await setUp()
+    stallAfterMkdir(dir, io, path, () => pass(['owner', 'owner.v2']), -5000)
+    expect(await changed(store, io, id)).toContain('being changed')
+    expect(names()).toEqual([...OTHER])
+  })
+
+  test('a second name that fails once the folder was made anew leaves that one to its maker', async () => {
+    const { dir, io, store, id, path, pass } = await setUp()
+    const write = io.write
+    io.write = async (to, text) => {
+      if (to !== `${path}/owner`) return write(to, text)
+      io.write = write
+      pass([])
+      throw new Error('ENOENT')
+    }
+    expect(await changed(store, io, id)).toContain('being changed')
+    expect(dir.dirs.has(path)).toBe(true)
+  })
+
   for (const name of ['owner', 'owner.v2'])
     test(`an ${name} cut short by a full disk is cleared, and says why`, async () => {
       const { dir, io, store, id, path } = await setUp()
@@ -1442,7 +1474,7 @@ describe('a process that stalls while naming its lock (#215)', () => {
 
   test('once the other lets go, the change is saved', async () => {
     const { dir, io, store, id, path, pass } = await setUp()
-    stallAfterMkdir(io, path, () => pass(['owner', 'owner.v2']))
+    stallAfterMkdir(dir, io, path, () => pass(['owner', 'owner.v2']))
     let waits = 0
     io.sleep = async () => {
       if (++waits !== 3) return
