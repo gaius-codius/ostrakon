@@ -6,6 +6,11 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ## [Unreleased]
 
+### Fixed
+
+- An edit made in Obsidian or another editor at the same moment as ostrakon saves the note counts as an edit, so an older copy from elsewhere can't replace it.
+- A session paused for over a minute just as it takes a note's lock no longer takes it from the session that has it by then.
+
 ## [0.12.0] - 2026-12-23
 
 ### Added
