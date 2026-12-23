@@ -1,7 +1,7 @@
 // `ostrakon sync` as it runs: real processes over real temp folders and a real hub, with no session
 // (SPEC §7.4, #44). Each test has a home of its own, so they run at once.
 import { afterAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -244,30 +244,44 @@ describe('ostrakon sync with no session', () => {
     const m = machine({ hubUrl: hub.url, hubToken: 'secret', isMirrored: true })
     const count = 60
     await hub.push(...Array.from({ length: count }, (_, i) => note(`K${String(i).padStart(2, '0')}`, { text: `body ${i} ${'x'.repeat(2000)}` })))
+    const locks = join(m.home, '.cache/ostrakon/locks')
+    // A run killed before it named a lock leaves one that the next waits a minute for: make them older.
+    const ageLocks = () => {
+      const longAgo = new Date(Date.now() - 120_000)
+      for (const entry of readdirSync(locks, { recursive: true, withFileTypes: true }))
+        if (entry.isDirectory()) utimesSync(join(entry.parentPath, entry.name), longAgo, longAgo)
+    }
     let isCutShort = false
     for (let i = 0; i < 6; i++) {
       const child = m.start()
       const before = mdIn(m.notes).length
-      await until('it is writing', () => mdIn(m.notes).length > before || mdIn(m.notes).length === count)
+      await until('it is writing', () => mdIn(m.notes).length > before || mdIn(m.notes).length === count, 30_000)
       await Bun.sleep(i * 15)
       child.kill('SIGKILL')
       await child.exited
+      ageLocks()
       isCutShort ||= mdIn(m.notes).length < count
       for (const dir of [m.notes, m.mirror])
         for (const name of mdIn(dir)) expect(parseNote(readFileSync(join(dir, name), 'utf8')).text).toEndWith('x'.repeat(2000))
     }
     expect(isCutShort).toBe(true)
     // A lock the last one held: named for a process that's gone.
-    const lock = join(m.home, '.cache/ostrakon/locks', note('K00').id)
+    const lock = join(locks, note('K00').id)
     mkdirSync(lock, { recursive: true })
     const gone = Bun.spawnSync(['true']).pid
     writeFileSync(join(lock, 'owner'), `tok ${gone} Mon-Dec-21-10:00:00-2026\n`)
-    await hub.push(note('K00', { text: 'changed since', updated: '2026-11-10T01:00:00.000Z' }))
+    // And one it was killed before naming.
+    const unnamed = join(locks, note('K01').id)
+    mkdirSync(unnamed, { recursive: true })
+    rmSync(join(unnamed, 'owner'), { force: true })
+    rmSync(join(unnamed, 'owner.v2'), { force: true })
+    ageLocks()
+    await hub.push(...['K00', 'K01'].map(id => note(id, { text: `${id} changed since`, updated: '2026-11-10T01:00:00.000Z' })))
     m.start()
     await until('everything arrives once', () => mdIn(m.notes).length === count && mdIn(m.mirror).length === count, 30_000)
-    await until('the locked note too', () => m.textsIn(m.notes).includes('changed since'), 30_000)
-    expect(existsSync(lock)).toBe(false)
-  }, 60_000)
+    await until('the locked notes too', () => ['K00', 'K01'].every(id => m.textsIn(m.notes).includes(`${id} changed since`)), 30_000)
+    await until('both locks are let go', () => !existsSync(lock) && !existsSync(unnamed))
+  }, 120_000)
 })
 
 // A session on the same machine: the same coordinator, over this process's own calls.
