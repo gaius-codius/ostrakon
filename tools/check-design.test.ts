@@ -1,8 +1,9 @@
 // tools/check-design.ts against the real repo, and against copies of it with one thing changed.
 import { describe, expect, test } from 'bun:test'
 
+import * as THEME from '../phone/src/theme'
 import * as LOOK from '../plugin/src/ui/look'
-import { FILES, type Look, type Read, checkDesign, readRepo } from './check-design'
+import { FILES, type Look, type Read, type Theme, checkDesign, readRepo } from './check-design'
 
 const real = (path: string) => {
   const text = readRepo(path)
@@ -62,6 +63,20 @@ describe('check-design', () => {
     expect(checkDesign({ read }).problems).toContain('style.css --teal (light) is #00756e, look.ts has #00756d')
     const app = replaced(real(FILES.app), "'teal', 'sky'", "'sky', 'teal'")
     expect(checkDesign({ read: withFiles({ [FILES.app]: app }) }).problems.join('\n')).toContain('app.js PALETTE is [sky, teal')
+  })
+
+  test('the phone app drifting from the web app or the doc fails', () => {
+    const theme = THEME as unknown as Theme
+    const recoloured = { ...theme, COLOUR: { ...theme.COLOUR, dark: { ...theme.COLOUR.dark, textSoft: '#c4c4cd' } } }
+    expect(checkDesign({ theme: recoloured }).problems).toContain('phone/src/theme.ts textSoft (dark) is #c4c4cd, style.css --text-soft is #c4c4cc')
+    const invented = { ...theme, COLOUR: { ...theme.COLOUR, light: { ...theme.COLOUR.light, glow: '#ffffff' } } }
+    expect(checkDesign({ theme: invented }).problems).toContain('phone/src/theme.ts glow (light) is #ffffff, style.css --glow is missing')
+    const resized = { ...theme, TYPE: { ...theme.TYPE, body: { fontSize: 16, lineHeight: 22, fontWeight: '400' } } }
+    expect(checkDesign({ theme: resized }).problems).toContain('DESIGN.md phone app value TYPE.body is 17 / 22 / 400, phone/src/theme.ts has 16 / 22 / 400')
+    const added = { ...theme, SPACE: { ...theme.SPACE, xxl: 48 } }
+    expect(checkDesign({ theme: added }).problems).toContain('DESIGN.md phone app values miss SPACE.xxl (phone/src/theme.ts)')
+    const swipe = { ...theme, MOTION: { ...theme.MOTION, archivePx: 90 } }
+    expect(checkDesign({ theme: swipe }).problems).toContain('phone/src/theme.ts MOTION.archivePx is 90, app.js ARCHIVE_PX makes it 80')
   })
 
   test('the doc drifting from the code fails', () => {

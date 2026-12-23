@@ -37,6 +37,13 @@
       groupName: 'Bun packages',
     },
     {
+      // Each Expo SDK sets the versions of React Native and every library here, so they move
+      // together by hand with `bunx expo install --fix` (phone/README.md).
+      description: 'The phone app: versions come from the Expo SDK',
+      matchFileNames: ['phone/**'],
+      enabled: false,
+    },
+    {
       // The scratchpad runs on OpenTUI, which is 0.x: a minor version can break it, so each
       // update is a PR of its own. Nothing runs tools/screens/scratch.sh for it: run it by hand before merging.
       description: 'OpenTUI: a PR of its own',

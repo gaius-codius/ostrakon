@@ -8,6 +8,7 @@ How ostrakon works: what it does, how notes are stored and synced, and the facts
 |---|---|
 | `plugin/` | The mod (Claude Code plugin): store, merge, sync adapters, pane and band UI |
 | `server/` | The hub (Bun + SQLite) and the phone app (PWA); setup in `docs/phone.md` |
+| `phone/` | The phone app for iPhone and Android (Expo), in development; its look is in `docs/DESIGN.md` §10 |
 | `scratch/` | The terminal scratchpad, `ostrakon scratch` (OpenTUI on Bun, §14) |
 | `bin/ostrakon`, `install.sh`, `update.sh` | The command line (`jot`, `scratch`, `pair`, `hub`, `sync`, `update`, `doctor`, `version`) and the install and update scripts |
 | `tools/` | Development tooling: screenshot pipeline, mockups, QA and experiment harnesses (their output goes to the gitignored `working-docs/`) |
@@ -535,6 +536,7 @@ ostrakon/
     types/index.d.ts
     tests/*.test.ts
   server/                 ← hub (Bun), jot.ts (`ostrakon jot`) + public/ (phone PWA)
+  phone/                  ← the phone app (Expo, its own package.json); uses plugin/src's merge code and types
   scratch/                ← `ostrakon scratch` (OpenTUI + React on Bun, its own package.json), §14
   docs/                   ← this file, DESIGN.md, phone.md
   tools/                  ← check.sh, screenshot pipeline, harnesses (see §12)
@@ -545,7 +547,7 @@ ostrakon/
 **Built:** the storage core, the launcher pane, the Pocket band and `sent` tracking, the hub with the phone app and hub adapter, harvest, the folder adapter, and the scratchpad (open, edit, quit, saving as you type, the lock, undo, copy, send, and its launch key in the README). **Not built:** the git adapter and Notion.
 
 ## 12. Verification
-- **Static checks:** `tools/check.sh` runs `claude plugin validate plugin/`, the type-check, `claude plugin test plugin/`, the hub's `bun test`, the scratchpad's type-check and `bun test` (§14.12) and `tools/check-design.ts` (DESIGN.md against the code, §11 of it for the changelog rules). Type-checking needs `plugin/.claude-plugin/types/`, which the engine writes when it loads the mod.
+- **Static checks:** `tools/check.sh` runs `claude plugin validate plugin/`, the type-check, `claude plugin test plugin/`, the hub's `bun test`, the scratchpad's type-check and `bun test` (§14.12) and `tools/check-design.ts` (DESIGN.md against the code, §12 of it for the changelog rules). Type-checking needs `plugin/.claude-plugin/types/`, which the engine writes when it loads the mod.
 - **Live:** drive a real session in tmux (`tmux new-session -d -s t -x 160 -y 42 'claude …'`, `send-keys`, `capture-pane -p`), with `--debug-file` to read `ui.open`, `ui.focus` and refusal lines.
 - **Screenshots:** `tools/screens/lib.sh` (`start <fixture> <cols> <rows>`, `keys …`, `lit "text"`, `shot <name> "<caption>"`) renders `tmux capture-pane -e -N` to HTML (`ansi2html.py`) and then to PNG with headless `chromium`. Fixtures are `empty`, `few`, `long` and `many` (`fixture.py`); point a session at one with `OSTRAKON_DIR`. Wait about 2 s after opening before a shot.
 - **States worth a screenshot:** search (empty, typing, no match), groups (folded, history), picked plus bundle, the reader (a long note, scrolled), capture, edit, Pocket (0, 3, 9+ notes), the harvest band, a narrow terminal (100 columns, inline), and the light theme.

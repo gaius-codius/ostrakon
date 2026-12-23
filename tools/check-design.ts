@@ -3,6 +3,8 @@
 // - Drift: the doc's checked tables (each after a `<!-- check: <name> -->` line) against the values
 //   in plugin/src/ui/look.ts, server/public/app.js, style.css and index.html, and the pane's palette
 //   against the phone's.
+// - The phone app: every colour in phone/src/theme.ts is the web app's token of the same name, and the
+//   doc's `native` table holds its type, spacing and sizes.
 // - Changelog: the newest entry's Fingerprint is a hash of those values, so a change to any of them
 //   fails until it is logged: a new version with Change: and Why: lines.
 // - History (with --base <git ref>): a design that differs from the base's needs a higher version
@@ -13,6 +15,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
+import * as THEME from '../phone/src/theme'
 import * as LOOK from '../plugin/src/ui/look'
 
 export type Look = {
@@ -20,6 +23,8 @@ export type Look = {
   COLOUR: { palette: readonly { name: string; dark: string; light: string }[]; ansiPalette: readonly string[] } & Record<string, unknown>
   [key: string]: unknown
 }
+// phone/src/theme.ts: the phone app's colours by tone, and its other values by group.
+export type Theme = { COLOUR: Record<'light' | 'dark', Record<string, string>>; [group: string]: Record<string, unknown> }
 // A repo file's text by its path from the repo root, or undefined when there's none.
 export type Read = (path: string) => string | undefined
 
@@ -87,6 +92,21 @@ const constantOf = (name: string, look: Look, read: Read): string | undefined =>
   if (file === 'motion.js' && path === 'version') return motionVersion(read(FILES.motion) ?? '')
   return undefined
 }
+
+// The phone app's values but its colours, one per line of the doc: `SPACE.gutter` is `16`, and
+// `TYPE.body` is `17 / 22 / 400` (size, line height, weight).
+const nativeValues = (theme: Theme) =>
+  new Map(
+    Object.entries(theme)
+      .filter(([group]) => group !== 'COLOUR')
+      .flatMap(([group, values]) =>
+        Object.entries(values).map(([name, value]): [string, string] => [
+          `${group}.${name}`,
+          value !== null && typeof value === 'object' ? Object.values(value).join(' / ') : String(value),
+        ]),
+      ),
+  )
+const kebab = (name: string) => name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)
 
 // ---- reading the doc ----
 
@@ -224,7 +244,17 @@ export const parseChangelog = (doc: string) => {
 
 export type Result = { problems: string[]; fingerprint: string; version?: string }
 
-export const checkDesign = ({ look = LOOK as unknown as Look, read = readRepo, baseDoc }: { look?: Look; read?: Read; baseDoc?: string } = {}): Result => {
+export const checkDesign = ({
+  look = LOOK as unknown as Look,
+  theme = THEME as unknown as Theme,
+  read = readRepo,
+  baseDoc,
+}: {
+  look?: Look
+  theme?: Theme
+  read?: Read
+  baseDoc?: string
+} = {}): Result => {
   const problems: string[] = []
   const doc = read(FILES.doc)
   if (doc === undefined) return { problems: [`${FILES.doc} is missing`], fingerprint: '' }
@@ -368,11 +398,37 @@ export const checkDesign = ({ look = LOOK as unknown as Look, read = readRepo, b
     else if (row[1]?.text !== value) problems.push(`DESIGN.md constant ${name} is ${row[1]?.text}, the code has ${value}`)
   }
 
+  // The phone app: its colours are the web app's, by name; the rest is in the doc's `native` table.
+  for (const tone of ['light', 'dark'] as const) {
+    for (const [name, value] of Object.entries(theme.COLOUR[tone])) {
+      const token = kebab(name)
+      const css = tokens[tone].get(token) ?? tokens.light.get(token)
+      if (css !== value) problems.push(`phone/src/theme.ts ${name} (${tone}) is ${value}, style.css --${token} is ${css ?? 'missing'}`)
+    }
+  }
+  const native = nativeValues(theme)
+  const nativeRows = new Map(table('native').map(row => [row[0]?.text ?? '', row[1]?.text]))
+  for (const [name, value] of native)
+    if (!nativeRows.has(name)) problems.push(`DESIGN.md phone app values miss ${name} (phone/src/theme.ts)`)
+    else if (nativeRows.get(name) !== value) problems.push(`DESIGN.md phone app value ${name} is ${nativeRows.get(name)}, phone/src/theme.ts has ${value}`)
+  for (const name of nativeRows.keys()) if (!native.has(name)) problems.push(`DESIGN.md phone app value ${name} isn't in phone/src/theme.ts`)
+  // The swipe feels the same in both apps.
+  const swipe: [string, string, number][] = [
+    ['archivePx', 'ARCHIVE_PX', 1],
+    ['flickPxPerS', 'FLICK_PX_PER_MS', 1000],
+    ['flickMinPx', 'FLICK_MIN_PX', 1],
+  ]
+  for (const [name, constant, scale] of swipe) {
+    const web = Number(appConstant(app, constant)) * scale
+    if (theme.MOTION?.[name] !== web) problems.push(`phone/src/theme.ts MOTION.${name} is ${theme.MOTION?.[name]}, app.js ${constant} makes it ${web}`)
+  }
+
   const fingerprint = hash({
     colour: look.COLOUR,
     glyph: look.GLYPH,
     phone: { palette: phoneNames, glyph: phoneGlyph, light: Object.fromEntries(tokens.light), dark: Object.fromEntries(tokens.dark) },
     constants,
+    native: { colour: theme.COLOUR, values: Object.fromEntries(native) },
     copy: [...copy].sort(),
   })
 

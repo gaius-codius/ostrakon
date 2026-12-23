@@ -16,3 +16,8 @@ working-docs/
 # python bytecode
 __pycache__/
 *.pyc
+# the phone app: what Expo generates
+phone/.expo/
+phone/ios/
+phone/android/
+phone/expo-env.d.ts
