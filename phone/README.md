@@ -44,6 +44,7 @@ phone/dev.sh down
 
 ```sh
 bun run typecheck
+bun run test
 bun run bundle
 ```
 

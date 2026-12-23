@@ -62,7 +62,7 @@ export const SPACE = { xs: 4, s: 8, m: 12, l: 16, xl: 24, gutter: 16 } as const
 export const RADIUS = { card: 22, cardAndroid: 16, control: 12, pill: 999 } as const
 
 // Heights and widths of things that are tapped or drawn at one size.
-export const SIZE = { target: 44, button: 48, floating: 56, icon: 22, iconSmall: 18, dot: 10 } as const
+export const SIZE = { target: 44, button: 48, icon: 22, iconSmall: 18, dot: 10 } as const
 
 // The swipe's numbers are the web app's (DESIGN.md §7).
 export const MOTION = { archivePx: 80, flickPxPerS: 500, flickMinPx: 24 } as const

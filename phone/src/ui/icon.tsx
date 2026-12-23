@@ -8,11 +8,12 @@ import { useTheme } from './use-theme'
 export const ICON = {
   archive: { ios: 'archivebox', android: 'archive' },
   copy: { ios: 'doc.on.doc', android: 'content_copy' },
+  down: { ios: 'chevron.down', android: 'keyboard_arrow_down' },
   edit: { ios: 'pencil', android: 'edit' },
   move: { ios: 'folder', android: 'folder' },
-  newNote: { ios: 'square.and.pencil', android: 'edit_square' },
   offline: { ios: 'icloud.slash', android: 'cloud_off' },
   open: { ios: 'chevron.right', android: 'chevron_right' },
+  search: { ios: 'magnifyingglass', android: 'search' },
   sent: { ios: 'arrow.up.right', android: 'north_east' },
 } as const satisfies Record<string, SymbolViewProps['name']>
 

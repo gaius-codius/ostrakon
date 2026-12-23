@@ -1,6 +1,6 @@
 # Ostrakon design system
 
-Version: 6.7.0
+Version: 6.8.0
 
 What the terminal mod (the pane, the band and the prompt hint, in `plugin/`), the phone's web app (`server/public/`) and the phone app (`phone/`, §10) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the web app, `phone/src/theme.ts` for the phone app. Where a section says "the phone", it means the web app; §10 says what the phone app does.
 
@@ -345,7 +345,6 @@ Text is size / line height / weight.
 | `RADIUS.pill` | `999` | the primary button, dots |
 | `SIZE.target` | `44` | the least height of anything tapped |
 | `SIZE.button` | `48` | the least height of the primary button |
-| `SIZE.floating` | `56` | the least height of New note on Android |
 | `SIZE.icon` | `22` | icons on their own |
 | `SIZE.iconSmall` | `18` | icons beside a word |
 | `SIZE.dot` | `10` | a project's dot |
@@ -358,7 +357,9 @@ Text is size / line height / weight.
 | Part | Use it for | Rules |
 |---|---|---|
 | Primary button | the one thing a screen is for | At most one on a screen, in the accent. Off, it is grey, never a faded accent. |
-| New note | writing a note, from the list | iPhone: in the bottom bar. Android: floats at the bottom right with its label, and the list leaves room under its last row. |
+| Writing bar | writing a note, from the list | Always at the bottom of the list: a field, and a button naming where the note goes. A tap on the field opens it above the keyboard, in an accent border, with three projects, `N more` and Save; the list dims, and a tap on it closes the bar. It stays open after a save, with the project kept, for the next note. Closing keeps a draft and its project; empty, it goes back to `unfiled`. |
+| Project chip | choosing where a note goes, while writing | The web app's order: the last one filed under, then the most recently active. The chosen one is filled and outlined; a tap on it goes back to `unfiled`. |
+| File under | every project, from the writing bar | Its search has the keyboard as it opens. `unfiled` is always last. Choosing goes straight back to the note. |
 | Quiet button | everything else | Grey fill, no border. |
 | Project group | a project's notes | Dot and name above one card. Never a card inside a card. |
 | Note row | a note in a list | Three lines of text at most, then where it's from and its age. The whole row opens the note, so it has no arrow or `⋯`. |
@@ -366,18 +367,17 @@ Text is size / line height / weight.
 | Refused note | a note the hub wouldn't take | The only thing on the error colour. Says why, and `Only this phone has it.` |
 | Icon | an action, beside its word | Apple's symbols on iPhone, Google's on Android, each named once in `phone/src/ui/icon.tsx`. |
 
-**The accent** is for New note, the primary button and `◆`. Nothing else, so it keeps meaning "act" or "from Claude".
+**The accent** is for the primary button, the edge of an open writing bar, the text cursor and `◆`. Nothing else, so it keeps meaning "act" or "from Claude".
 
 ### Where the two phones differ
 
 | Thing | iPhone | Android |
 |---|---|---|
-| Search | in the bottom bar beside New note (iOS 26 and later), else under the title | at the top |
-| New note | an icon in the bottom bar; opens a sheet | a floating button with its label; opens a full page |
+| File under | a sheet over the list | covers the list, under the header |
 | Card corners | 22 | 16 |
 | Page title | large, shrinks as the list scrolls | Android's own header |
 
-Everything else is the same on both.
+Everything else is the same on both. Search is a button at the top of both, since the writing bar has the bottom.
 
 ### Each screen is checked for
 
@@ -394,6 +394,11 @@ Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing i
 ## 12. Changelog
 
 Newest first. Each entry is a heading `### <version> — <YYYY-MM-DD>`, then one or more `- Change:` lines and one or more `- Why:` lines. The newest entry ends with `Fingerprint: <hash>` of the design values in the code (`bun tools/check-design.ts --fingerprint` prints it). Versions: major when a meaning changes or something goes (a glyph means something else, a colour role moves); minor when something is added; patch for a value tweak or a doc fix. Entries are never removed.
+
+### 6.8.0 — 2026-12-24
+- Change: The phone app writes from a bar that is always at the bottom of the list, with its projects in it, in place of a New note button that opened a sheet or a page. Search moves from the bottom to a button at the top. §10 gains the writing bar, project chips and File under, and loses New note and `SIZE.floating`.
+- Why: Writing a note is what the app is opened for. In the list, choosing a project takes one tap fewer, and a second note takes one tap instead of two.
+Fingerprint: e021ff4ee51b
 
 ### 6.7.0 — 2026-12-23
 - Change: The phone app (`phone/`) joins the design system: §10 has its type, spacing, sizes and parts, and which things come from the phone and which from ostrakon. Its colours are the web app's tokens, held to them by the checker. The changelog moves to §12.
