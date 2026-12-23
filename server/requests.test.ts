@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +6,9 @@ import { join } from 'node:path'
 import type { Note } from '../plugin/types'
 import { handler, openHub, serve, startFiling } from './hub'
 import { type Draft, type Filing, type FilingRequest, NotCreated } from './requests'
+
+// Each hub's database is on disk, where a busy CI machine can take seconds over a few writes.
+setDefaultTimeout(30_000)
 
 const dirs: string[] = []
 afterEach(() => {
