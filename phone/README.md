@@ -17,6 +17,14 @@ Then scan the code it prints with the phone's camera. You need:
 - the phone on the same network as the computer;
 - on iPhone, a free Expo account, logged in both here and in Expo Go.
 
+**It's listed in Expo Go but never finishes loading?** The phone can't reach the computer. Let your network through the firewall to port 8081, for example with ufw (use your own network's range):
+
+```sh
+sudo ufw allow from 192.168.1.0/24 to any port 8081 proto tcp
+```
+
+On iPhone, also check that Expo Go has **Local Network** on, in Settings under Privacy & Security.
+
 ## Run it in an Android emulator
 
 ```sh
