@@ -122,7 +122,7 @@ const RECENT_MS = 3000
 // Every this many polls, every file is read again whatever its listing says.
 const FULL_RESCAN_EVERY = 30
 // A lock directory with no owner file is left by a crash between creating it and naming the owner
-// (microseconds); after this long nobody can still be about to write that file.
+// (microseconds), or a process that stalled there: past half this long, one no longer names it (take).
 const OWNERLESS_LOCK_MS = 60_000
 // A lock from another process namespace (a container, or the machine outside this one) can't be
 // judged by its process id: `ps` here says a live owner is gone. It's freed only once it's older
@@ -227,7 +227,6 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   const seen = new Map<string, { mtimeMs: number; size: number }>() // file → listing entry last read
   const parsed = new Map<string, Note>() // file → its note, as read or written
   const broken = new Map<string, string>() // file → why it didn't parse
-  const written = new Map<string, Seen>() // file → this store's own last write to it, by its bytes
   const recent = new Set<string>() // files to read again on the next poll
   // file → the copy it held before an edit in place was promoted, until the promotion is written.
   const baseline = new Map<string, Note>()
@@ -425,18 +424,20 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   // keeps its own stamp, so a stale copy can never outrank a newer revision by its mtime.
   const promoted = (file: string, note: Note, mtimeMs: number, raw: string) => {
     const isRevision = (known?: { id: string; updated: string }) => known?.id === note.id && known.updated === note.updated
-    const print = hashOf(raw)
-    // This store's own write is told by its bytes, never its mtime: an edit can share its tick (#215).
-    const own = written.get(file)
-    if (isRevision(own) && own?.print === print) return undefined
-    // Against the copy this session read (as a note), or else what this machine remembers of the
-    // file from before (by its bytes). An edit that landed before a write was read back is of the
-    // revision written, which was never read.
+    // The very bytes this machine last knew there, this store's own write among them, are no edit.
+    // Never judged by the mtime: an edit can share its tick with that write (#215).
+    const last = remembered.get(file)
+    const isLast = isRevision(last)
+    if (isLast && last?.print === hashOf(raw)) {
+      baseline.delete(file)
+      return undefined
+    }
+    // Otherwise against the copy this session read (as a note), or else the revision remembered: from
+    // before this session, or one it wrote that was edited before it was read back (settle).
     const copy = baseline.get(file) ?? parsed.get(file)
-    if (copy ? isRevision(copy) : isRevision(remembered.get(file))) {
-      const isSame = copy ? fingerprint(copy) === fingerprint(note) : remembered.get(file)?.print === print
-      if (isSame) return undefined
-    } else if (!isRevision(own)) {
+    if (copy && isRevision(copy)) {
+      if (fingerprint(copy) === fingerprint(note)) return undefined
+    } else if (!isLast) {
       baseline.delete(file)
       return undefined
     }
@@ -466,17 +467,23 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   // After a write: what this store knows of the file, unless another writer replaced it meanwhile.
   const settle = async (io: StoreIO, note: Note, file: string, text: string) => {
     const path = `${dirOf(io)}/${file}`
-    written.set(file, { id: note.id, updated: note.updated, print: hashOf(text) })
+    // As UTF-8 holds it: half an emoji is written as a replacement character.
+    const bytes = text.replace(/\p{Surrogate}/gu, '\ufffd')
     const stat = await io.stat(path)
     // Another writer may have replaced the file since the rename: then trust nothing about it and
-    // let the next poll read what's really there.
-    if ((await io.read(path).catch(() => '')) !== text) {
+    // let the next poll read what's really there. If that's an edit of this very revision, the
+    // revision is remembered, so the poll can tell, in a later session too (#215).
+    if ((await io.read(path).catch(() => '')) !== bytes) {
       seen.delete(file)
       recent.add(file)
+      const isEdit = await readFile(io, path)
+        .then(({ note: found }) => found.id === note.id && found.updated === note.updated && fingerprint(found) !== fingerprint(parseNote(bytes)))
+        .catch(() => false)
+      if (isEdit) remember(file, note, bytes)
       return note
     }
     seen.set(file, { mtimeMs: stat.mtimeMs, size: stat.size })
-    remember(file, note, text)
+    remember(file, note, bytes)
     markUsed()
     parsed.set(file, note)
     broken.delete(file)
@@ -624,30 +631,37 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     return true
   }
 
-  // Whether a lock this process made and is still naming has gone to another: it stalled for so long
-  // that the lock was cleared, as ownerless or waited out, and perhaps taken since (#215). The folder
-  // is gone, or once it's `named` (its `owner.v2` written), has none; or another's name is there. A
-  // file that's there but can't be read says nothing.
-  const isLost = async (io: StoreIO, path: string, owner: Owner, named: boolean) => {
+  // Whether a lock folder this process made at `since`, and is still naming, is still its own (#215).
+  // Another can have cleared it, and taken it anew, only once it was over a minute old. So before that
+  // it is, unless it's gone or names another (the clock may have been set back); after that, only if
+  // this process's whole `owner.v2` is in it (`isNamed`). An empty folder that old may be the next
+  // owner's, about to be named. A name cut short is this process's own failed write.
+  const isStillOurs = async (io: StoreIO, path: string, owner: Owner, since: number, isNamed: boolean) => {
     const [v2, v1] = await Promise.all(['owner.v2', 'owner'].map(name => io.read(`${path}/${name}`).catch(() => undefined)))
-    if ((v2 !== undefined && v2 !== owner.v2) || (v1 !== undefined && v1 !== owner.v1)) return true
-    return v2 === undefined && !(await io.exists(named ? `${path}/owner.v2` : path).catch(() => true))
+    if (!(owner.v2 ?? '').startsWith(v2 ?? '') || !owner.v1.startsWith(v1 ?? '')) return false
+    if (isNamed && v2 === owner.v2) return true
+    if ((await io.now()) - since > OWNERLESS_LOCK_MS / 2) return false
+    return io.exists(isNamed ? `${path}/owner.v2` : path).catch(() => true)
   }
 
   // Creates `path` as a lock owned by this process: true when this call got it. `owner.v2` first:
   // a reader that finds only it reads it, and an older version waits out an ownerless lock's grace.
-  // It looks right before each write, so it never puts its name over the next owner's; whichever of
-  // two names a folder first has it.
+  // It looks right before each write whether the folder is still its own, and otherwise leaves it as
+  // it is: only a stall of over a minute between such a look and its write goes unseen.
   const take = async (io: StoreIO, path: string, owner: Owner) => {
+    const since = await io.now()
     if (!(await io.mkdir(path))) return false
+    let isNamed = false
     try {
-      if (await isLost(io, path, owner, false)) return false
-      if (owner.v2 !== undefined) await io.write(`${path}/owner.v2`, owner.v2)
-      if (await isLost(io, path, owner, owner.v2 !== undefined)) return false
+      if (!(await isStillOurs(io, path, owner, since, isNamed))) return false
+      if (owner.v2 !== undefined) {
+        await io.write(`${path}/owner.v2`, owner.v2)
+        isNamed = true
+        if (!(await isStillOurs(io, path, owner, since, isNamed))) return false
+      }
       await io.write(`${path}/owner`, owner.v1)
     } catch (error) {
-      // Not another's: a write fails too once the folder is gone, and the next owner may have made it anew.
-      if (await isLost(io, path, owner, false)) return false
+      if (!(await isStillOurs(io, path, owner, since, isNamed))) return false
       if (!(await clearLock(io, path, 'unowned'))) io.warn(`couldn't roll back lock ${path}`)
       throw new StorageError(`couldn't lock ${path}: ${message(error)}`)
     }
@@ -743,13 +757,13 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     const isFull = polls++ % FULL_RESCAN_EVERY === 0
     let isChanged = false
 
-    for (const name of [...seen.keys(), ...parsed.keys(), ...broken.keys(), ...written.keys()]) {
+    for (const name of [...seen.keys(), ...parsed.keys(), ...broken.keys(), ...baseline.keys()]) {
       if (names.has(name)) continue
       isChanged = isChanged || parsed.has(name) || broken.has(name)
       seen.delete(name)
       parsed.delete(name)
       broken.delete(name)
-      written.delete(name)
+      baseline.delete(name)
     }
     // A folder that isn't there (a drive not mounted) says nothing about what its files held.
     if (isThere) for (const name of [...remembered.keys()]) if (!names.has(name)) forget(name)
@@ -834,7 +848,6 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
       seen.clear()
       parsed.clear()
       broken.clear()
-      written.clear()
       recent.clear()
       await scanNow(io)
       await publish(io)
@@ -1038,7 +1051,7 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
   const drop = (file: string) => {
     parsed.delete(file)
     seen.delete(file)
-    written.delete(file)
+    baseline.delete(file)
     forget(file, true)
   }
   const insides = { serial, scanNow, recall, persist, publish, dirOf, withLock, copiesOf, write, settle, owns, stillHere, unreadableFileOf }

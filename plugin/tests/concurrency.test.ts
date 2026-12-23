@@ -1209,6 +1209,91 @@ describe('edits in the same tick as the store’s own write (#215)', () => {
   })
 })
 
+describe('what the store knows of its own writes (#215)', () => {
+  const setUp = async () => {
+    const dir = new MemDir()
+    const io = memIO(dir)
+    const store = createStore()
+    await store.loadAll(io)
+    const made = await store.create(io, { text: 'original', by: 'you', project: CC })
+    return { dir, io, store, made, path: `${DIR}/${made.id}.md` }
+  }
+  // What another program does to the file right after the store's rename, before it's read back.
+  const afterRename = (io: ReturnType<typeof memIO>, path: string, edit: () => void) => {
+    const move = io.move
+    io.move = async (from, to) => {
+      const moved = await move(from, to)
+      if (to === path) {
+        io.move = move
+        edit()
+      }
+      return moved
+    }
+  }
+
+  for (const [how, next] of [
+    ['a reload', () => undefined],
+    ['a restart', () => createStore()],
+  ] as const)
+    test(`an edit before the read-back is counted after ${how} too`, async () => {
+      const { dir, io, store, made, path } = await setUp()
+      dir.tick()
+      afterRename(io, path, () => dir.put(path, (dir.get(path) ?? '').replace('saved', 'edited')))
+      const saved = await store.change(io, made.id, note => ({ ...note, text: 'saved' }))
+      const later = next() ?? store
+      await later.loadAll(io)
+      expect(io.view[made.id]?.text).toBe('edited')
+      expect((io.view[made.id]?.updated ?? '') > saved.updated).toBe(true)
+    })
+
+  test('new line endings alone, before the read-back, are no edit', async () => {
+    const { dir, io, store, made, path } = await setUp()
+    dir.tick()
+    afterRename(io, path, () => dir.put(path, (dir.get(path) ?? '').replaceAll('\n', '\r\n')))
+    const saved = await store.change(io, made.id, note => ({ ...note, text: 'saved' }))
+    await store.scan(io)
+    expect(io.view[made.id]?.updated).toBe(saved.updated)
+  })
+
+  test('an older write of its own that comes back in other bytes never outranks what came since', async () => {
+    const { dir, io, store, made, path } = await setUp()
+    const old = dir.get(path) ?? ''
+    dir.put(path, serializeNote({ ...made, text: 'newer', updated: new Date(dir.clock + 1000).toISOString() }))
+    await store.scan(io)
+    dir.clock += 60_000
+    dir.put(path, old.replaceAll('\n', '\r\n'))
+    await store.scan(io)
+    expect(io.view[made.id]?.updated).toBe(made.updated)
+  })
+
+  test('half an emoji, which the disk holds as a replacement character, is no edit', async () => {
+    const { dir, io, store } = await setUp()
+    const write = io.write
+    io.write = (path, text) => write(path, text.replace(/\p{Surrogate}/gu, '\ufffd'))
+    const made = await store.create(io, { text: 'cut \ud83d', by: 'claude', project: CC })
+    dir.clock += 60_000
+    await store.scan(io)
+    await store.scan(io)
+    expect(io.view[made.id]?.updated).toBe(made.updated)
+    expect(onDisk(dir, made.id).updated).toBe(made.updated)
+  })
+
+  test('a file that went with its edit not yet written back comes back as a new one: its stamp stays', async () => {
+    const { dir, io, store, made, path } = await setUp()
+    const other = await store.create(io, { text: 'other', by: 'you', project: CC })
+    dir.put(path, serializeNote({ ...made, text: 'edited' }))
+    dir.dirs.set(`${LOCKS}/${made.id}`, dir.clock)
+    dir.put(`${LOCKS}/${made.id}/owner`, 'tok 4242 boot')
+    await store.scan(io)
+    dir.files.delete(path)
+    await store.scan(io)
+    dir.put(path, serializeNote({ ...made, text: 'a stale copy' }))
+    await store.scan(io)
+    expect(io.view[other.id]?.text).toBe('other')
+    expect(io.view[made.id]?.updated).toBe(made.updated)
+  })
+})
+
 describe('a process that stalls while naming its lock (#215)', () => {
   const OTHER = ['other 7 L7\n', 'ostrakon-lock 3\nother 7 U7 -\n'] as const
   const setUp = async () => {
@@ -1276,15 +1361,69 @@ describe('a process that stalls while naming its lock (#215)', () => {
   ] as const)
     test(`${when}, a lock cleared and not taken again is taken anew`, async () => {
       const { dir, io, store, id, path } = await setUp()
-      // As on a real disk: nothing is written into a folder that isn't there.
       const write = io.write
-      io.write = async (to, text) => (to.startsWith(`${path}/`) && !dir.dirs.has(path) ? Promise.reject(new Error('ENOENT')) : write(to, text))
+      let strays = 0
+      io.write = async (to, text) => {
+        if (to.startsWith(`${path}/`) && !dir.dirs.has(path)) strays += 1
+        return write(to, text)
+      }
       stall(io, path, () => {
         for (const name of ['owner', 'owner.v2']) dir.files.delete(`${path}/${name}`)
         dir.dirs.delete(path)
       })
       expect(await changed(store, io, id)).toBe('saved')
+      expect(strays).toBe(0)
       expect([...dir.dirs.keys()]).toEqual([])
+    })
+
+  test('a stall of over a minute, then a turn each with the next maker of the folder: both changes are kept', async () => {
+    const { dir, io: a, store: one, id, path } = await setUp()
+    const b = memIO(dir, { pid: 7 })
+    const two = createStore()
+    await two.loadAll(b)
+    const [aStalled, bStalled] = [gate(), gate()]
+    const { mkdir: mkdirA } = a
+    a.mkdir = async made => {
+      const isMade = await mkdirA(made)
+      a.mkdir = mkdirA
+      await aStalled.opened
+      return isMade
+    }
+    // B has made the folder anew and looked in it; it stops right before it writes its first name.
+    const { write: writeB } = b
+    b.write = async (to, text) => {
+      if (to === `${path}/owner.v2`) {
+        b.write = writeB
+        await bStalled.opened
+      }
+      return writeB(to, text)
+    }
+    a.sleep = settle
+    const first = one.change(a, id, note => ({ ...note, text: `${note.text} A` }))
+    await settle()
+    dir.clock += 61_000
+    const second = two.change(b, id, note => ({ ...note, text: `${note.text} B` }))
+    for (let i = 0; i < 5; i++) await settle()
+    aStalled.open()
+    await settle()
+    bStalled.open()
+    await Promise.all([first, second])
+    expect(onDisk(dir, id).text).toBe('original B A')
+  })
+
+  for (const name of ['owner', 'owner.v2'])
+    test(`an ${name} cut short by a full disk is cleared, and says why`, async () => {
+      const { dir, io, store, id, path } = await setUp()
+      const write = io.write
+      io.write = async (to, text) => {
+        if (to !== `${path}/${name}`) return write(to, text)
+        io.write = write
+        await write(to, text.slice(0, 5))
+        throw new Error('ENOSPC')
+      }
+      expect(await changed(store, io, id)).toContain('ENOSPC')
+      expect([...dir.dirs.keys()]).toEqual([])
+      expect(await changed(store, io, id)).toBe('saved')
     })
 
   test('a write that fails once the lock is another’s doesn’t clear it', async () => {
@@ -1307,10 +1446,12 @@ describe('a process that stalls while naming its lock (#215)', () => {
     let waits = 0
     io.sleep = async () => {
       if (++waits !== 3) return
+      expect([dir.get(`${path}/owner`), dir.get(`${path}/owner.v2`)]).toEqual([...OTHER])
       for (const name of ['owner', 'owner.v2']) dir.files.delete(`${path}/${name}`)
       dir.dirs.delete(path)
     }
     expect(await changed(store, io, id)).toBe('saved')
+    expect(waits).toBeGreaterThanOrEqual(3)
     expect([...dir.dirs.keys()]).toEqual([])
   })
 })
