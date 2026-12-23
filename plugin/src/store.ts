@@ -640,13 +640,13 @@ export const storeKit = (notesDir?: string, layout: Layout = {}, hooks: StoreHoo
     return age >= 0 && age <= NAMING_MS
   }
 
-  // Whether a lock folder this process made at `since`, and is still naming, is still its own. Once it
-  // has its `owner.v2` there (`isNamed`), that says so; without it, an empty folder may be the next
+  // Whether a lock folder this process made at `since`, and is still naming, is still its own. Its whole
+  // `owner.v2` there says so. Without it, once written (`isNamed`), it isn't; before that, an old empty folder may be the next
   // owner's, about to be named. A name cut short is this process's own failed write.
   const isStillOurs = async (io: StoreIO, path: string, owner: Owner, since: number, isNamed: boolean) => {
     const [v2, v1] = await Promise.all(['owner.v2', 'owner'].map(name => io.read(`${path}/${name}`).catch(() => undefined)))
     if (!(owner.v2 ?? '').startsWith(v2 ?? '') || !owner.v1.startsWith(v1 ?? '')) return false
-    if (isNamed && v2 === owner.v2) return true
+    if (v2 !== undefined && v2 === owner.v2) return true
     return (await isJustMade(io, since)) && io.exists(isNamed ? `${path}/owner.v2` : path).catch(() => true)
   }
 

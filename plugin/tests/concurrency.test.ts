@@ -1430,6 +1430,21 @@ describe('a process that stalls while naming its lock (#215)', () => {
     expect(names()).toEqual([...OTHER])
   })
 
+  test('a first name written whole, but said to have failed ten seconds later, is cleared', async () => {
+    const { dir, io, store, id, path } = await setUp()
+    const write = io.write
+    io.write = async (to, text) => {
+      await write(to, text)
+      if (to !== `${path}/owner.v2`) return
+      io.write = write
+      dir.clock += 11_000
+      throw new Error('EIO')
+    }
+    expect(await changed(store, io, id)).toContain('EIO')
+    expect([...dir.dirs.keys()]).toEqual([])
+    expect(await changed(store, io, id)).toBe('saved')
+  })
+
   test('a second name that fails once the folder was made anew leaves that one to its maker', async () => {
     const { dir, io, store, id, path, pass } = await setUp()
     const write = io.write
