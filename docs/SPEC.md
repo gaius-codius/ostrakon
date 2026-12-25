@@ -501,7 +501,12 @@ A machine that stays on, with Bun installed, systemd (for the unit in `server/`)
 ---
 
 ### 9.6 Phone app: notes and sync (`phone/src/notes/`)
-The app keeps its own copy of the hub's notes and syncs it over the API in §9.2. It isn't on a screen yet.
+The app keeps its own copy of the hub's notes and syncs it over the API in §9.2. It shows the open notes by project and saves new ones; opening, editing, searching and archiving are still to come.
+
+- **Pairing** (`pairing.ts`): scanning the QR code `ostrakon pair` shows trades its one-time code for the token (`POST /api/pair/claim`). By hand, **Enter address and token** takes the hub's address (`https://` can be left out) and its token, or a pasted pairing link. A token that was typed or scanned is tried on the hub before it's kept. Leaving the screen ends the pairing, and nothing changes. Only `https://` is accepted, except in a development build. The token field shows what's typed: iOS offers to save a hidden field's text as a password, which would put the token in iCloud. After a scan that failed, nothing more is scanned until **Scan again**.
+- **The list** has the web app's order (§9.3): projects by their newest note, `unfiled` last. Above it, only when true: that the notes were damaged and how many were kept, that the phone isn't connected, `hub offline · 2 queued` or that it can't save, then the notes the hub wouldn't take, each with **Retry** and **Discard**.
+- **What it says about the hub** (`state.ts`) is one line at a time. `synced` means everything the hub has is here, nothing is queued and nothing was refused.
+- **The draft** in the writing bar, with its project, is stored 0.4 s after the last change and as the app leaves the screen, and comes back when it opens. If it can't be stored, the writing bar says so and it's tried again.
 
 - **Storage** (`store.ts`): one SQLite database, WAL with `synchronous = FULL` (and `fullfsync` for Apple's systems), so a commit is on the disk when it returns. Its version is `user_version`; a database from a newer app is refused and left alone.
 
@@ -523,7 +528,7 @@ The app keeps its own copy of the hub's notes and syncs it over the API in §9.2
 - **Away for over 60 days:** the hub may have dropped deletions by then (§6.3), so everything is pulled again too, and what the hub no longer has is dropped instead of sent back, unless the hub's cursor is behind where it was: then it lost them.
 - **A new release of the app** pulls everything again, since the last one may have skipped notes in a format it couldn't read.
 - **The token** is in the phone's secure storage, readable only while unlocked and never in a backup, together with the address it's for. It's used only while that address is the database's, so a kill between the two writes never shows it to another hub. With no address in the database (a new install; iOS keeps a deleted app's token) it's removed. No redirect is followed.
-- **Changing hubs:** a new token for the same address keeps everything. Another address, or disconnecting, drops the notes, and asks first when some are only on this phone; those are then dropped too, never sent to the next hub. Notes written before the first hub go to it.
+- **Changing hubs:** a new token for the same address keeps everything. Another address, or disconnecting, drops the notes. The app asks first, before a scanned code is used up, and says how many are only on this phone; those are then dropped too, never sent to the next hub. If there are more by the time the person answers, it asks again. Notes written before the first hub go to it.
 - **A damaged database** is moved aside, never deleted. The unsent and refused notes that can still be read go into a new one first, so being killed or a full disk on the way loses nothing more. What happened stays in the new one until the person has been told.
 - **Tests** run in Bun against the hub's own code. `phone.ts`, the only file that touches the phone's libraries, is checked on a phone.
 

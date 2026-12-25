@@ -2,6 +2,7 @@ import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'rea
 import { AccessibilityInfo, Keyboard, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import type { Draft } from '../notes/store'
 import { chipPlaces, type Place } from '../places'
 import { RADIUS, SIZE, SPACE, TYPE } from '../theme'
 import { Button } from './button'
@@ -42,26 +43,47 @@ type Props = {
   places: readonly Place[]
   // The project last filed under, offered first.
   last: string | null
-  // True once the note is kept on the phone. False leaves it in the field.
-  onSave: (text: string, project: string | null) => boolean
+  // What was typed before the app was last closed.
+  draft?: Draft | null
+  onDraft?: (draft: Draft) => void
+  isOffline?: boolean
+  // Why what's typed isn't being kept, or ''.
+  warning?: string
+  // Where the note just saved has got to: only here (no hub yet), waiting, at the hub, or refused.
+  saved: Saved | null
+  // Null once the note is kept on the phone. Otherwise why not, and it stays in the field.
+  onSave: (text: string, project: string | null) => string | null
 }
+
+export type Saved = 'here' | 'waiting' | 'synced' | 'refused'
+// The web app's words (docs/DESIGN.md §6).
+const SAVED = {
+  here: '✓ saved',
+  waiting: '✓ saved · waiting to sync',
+  synced: '✓ saved · synced',
+  refused: "✓ saved · the hub wouldn't take it",
+} satisfies Record<Saved, string>
 
 // Writing a note, from the bottom of the list: a field and where the note goes, always in sight. A
 // tap on the field opens it above the keyboard with the projects and Save. It stays open after a
 // save, for the next note, and closes with the keyboard; what was typed is kept. Put it last in a
 // screen that fills the window, after the list: its scrim covers what comes before it.
-export const WritingBar = ({ places, last, onSave }: Props) => {
+export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = false, warning = '', saved, onSave }: Props) => {
   const { colour } = useTheme()
   const { bottom } = useSafeAreaInsets()
   const { height, fontScale } = useWindowDimensions()
   const bar = useRef<ComponentRef<typeof View>>(null)
   const { cover, measure } = useKeyboardCover(bar)
   const field = useRef<ComponentRef<typeof TextInput>>(null)
-  const [text, setText] = useState('')
-  const [chosen, setChosen] = useState<string | null>(null)
+  const [text, setText] = useState(draft?.text ?? '')
+  const [picked, setChosen] = useState<string | null>(draft?.project ?? null)
+  // A draft can outlive its project's last note.
+  const chosen = places.some(place => place.key === picked) ? picked : null
   const [isWriting, setIsWriting] = useState(false)
   const [isPicking, setIsPicking] = useState(false)
   const [isSaved, setIsSaved] = useState(false)
+  const [failed, setProblem] = useState('')
+  const problem = failed === '' ? warning : failed
   // Whether the field takes the keyboard back once the picker has gone.
   const willWrite = useRef(false)
 
@@ -78,6 +100,25 @@ export const WritingBar = ({ places, last, onSave }: Props) => {
   const chips = chipPlaces(places, chosen, last)
   const rest = places.length - chips.length
   const name = places.find(place => place.key === chosen)?.name ?? 'unfiled'
+
+  // How the note just saved gets on, for a screen reader.
+  useEffect(() => {
+    if (isSaved && saved !== null && saved !== 'waiting') AccessibilityInfo.announceForAccessibility(SAVED[saved])
+  }, [isSaved, saved])
+  useEffect(() => {
+    if (warning !== '') AccessibilityInfo.announceForAccessibility(warning)
+  }, [warning])
+
+  const type = (value: string) => {
+    setText(value)
+    setIsSaved(false)
+    setProblem('')
+    onDraft?.({ text: value, project: chosen })
+  }
+  const choose = (key: string | null) => {
+    setChosen(key)
+    onDraft?.({ text, project: key })
+  }
 
   const onBlur = () => {
     setIsWriting(false)
@@ -101,13 +142,20 @@ export const WritingBar = ({ places, last, onSave }: Props) => {
     setIsPicking(false)
   }, [write])
   const pick = (key: string | null) => {
-    setChosen(key)
+    choose(key)
     willWrite.current = true
     closePicker()
   }
   const save = () => {
-    if (isEmpty || !onSave(text.trim(), chosen)) return
+    if (isEmpty) return
+    const reason = onSave(text.trim(), chosen)
+    if (reason !== null) {
+      setProblem(reason)
+      AccessibilityInfo.announceForAccessibility(reason)
+      return
+    }
     setText('')
+    setProblem('')
     setIsSaved(true)
     AccessibilityInfo.announceForAccessibility('saved')
   }
@@ -141,22 +189,26 @@ export const WritingBar = ({ places, last, onSave }: Props) => {
           },
         ]}
       >
+        {!isWriting && warning !== '' && (
+          <View style={styles.warning}>
+            <Txt type='meta' colour='errorText'>
+              {warning}
+            </Txt>
+          </View>
+        )}
         <View style={[styles.card, { backgroundColor: colour.surface, borderColor: isWriting ? colour.accent : colour.line }]}>
           <View style={styles.top}>
             <TextInput
               ref={field}
               accessibilityLabel='Note'
-              placeholder='A note…'
+              placeholder={isSaved ? 'Another…' : isOffline && isWriting ? 'A note… will sync when back online' : 'A note…'}
               placeholderTextColor={colour.dim}
               selectionColor={colour.accent}
               multiline
               scrollEnabled={isWriting}
               textAlignVertical='top'
               value={text}
-              onChangeText={value => {
-                setText(value)
-                setIsSaved(false)
-              }}
+              onChangeText={type}
               onFocus={() => setIsWriting(true)}
               onBlur={onBlur}
               style={[styles.field, fieldHeight, { color: colour.text }]}
@@ -187,7 +239,7 @@ export const WritingBar = ({ places, last, onSave }: Props) => {
                     project={place.key}
                     name={place.name}
                     isOn={place.key === chosen}
-                    onPress={() => setChosen(place.key === chosen ? null : place.key)}
+                    onPress={() => choose(place.key === chosen ? null : place.key)}
                   />
                 ))}
                 {rest > 0 && (
@@ -204,8 +256,14 @@ export const WritingBar = ({ places, last, onSave }: Props) => {
               </ScrollView>
               <View style={styles.foot}>
                 <View style={styles.hint}>
-                  <Txt type='meta' colour={isSaved ? 'successText' : 'dim'}>
-                    {isSaved ? '✓ saved' : chosen === null ? 'unfiled · tap a project to file' : `${name} · tap again for unfiled`}
+                  <Txt type='meta' colour={problem !== '' || (isSaved && saved === 'refused') ? 'errorText' : isSaved ? 'successText' : 'dim'}>
+                    {problem !== ''
+                      ? problem
+                      : isSaved
+                        ? SAVED[saved ?? 'here']
+                        : chosen === null
+                          ? 'unfiled · tap a project to file'
+                          : `${name} · tap again for unfiled`}
                   </Txt>
                 </View>
                 <Button kind='primary' label='Save' isDisabled={isEmpty} onPress={save} />
@@ -230,6 +288,7 @@ export const WritingBar = ({ places, last, onSave }: Props) => {
 const styles = StyleSheet.create({
   scrim: { opacity: 0.65 },
   bar: { paddingHorizontal: SPACE.s, paddingTop: SPACE.s, borderTopWidth: StyleSheet.hairlineWidth },
+  warning: { paddingHorizontal: SPACE.s, paddingBottom: SPACE.s },
   card: { borderRadius: RADIUS.card, borderWidth: 1 },
   top: { flexDirection: 'row', alignItems: 'center', paddingRight: SPACE.xs },
   field: {

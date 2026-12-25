@@ -1,6 +1,6 @@
 # The phone app
 
-The ostrakon app for iPhone and Android, built with [Expo](https://docs.expo.dev) SDK 58. **In development:** so far it has the look and its parts, and the storage and sync underneath, but no screen shows your notes yet. The web app the hub serves ([`docs/phone.md`](../docs/phone.md)) is the one to use.
+The ostrakon app for iPhone and Android, built with [Expo](https://docs.expo.dev) SDK 58. **In development:** so far it pairs with your hub, shows your open notes and saves new ones, also offline. It can't open, edit, search or archive a note yet. The web app the hub serves ([`docs/phone.md`](../docs/phone.md)) is the one to use.
 
 ## Run it on your phone
 
@@ -25,16 +25,21 @@ sudo ufw allow from 192.168.1.0/24 to any port 8081 proto tcp
 
 On iPhone, also check that Expo Go has **Local Network** on, in Settings under Privacy & Security.
 
+## Pair it with a hub
+
+Run `ostrakon pair` on the hub's machine and scan the code from the app's **Scan code**. A phone needs the hub's `https://` address. In development the app also takes `http://`, so an emulator can reach a test hub on the computer at `http://10.0.2.2:<port>`.
+
 ## Run it in an Android emulator
 
 ```sh
 phone/dev.sh up
 phone/dev.sh app
 phone/dev.sh shot home
+phone/dev.sh app style
 phone/dev.sh down
 ```
 
-`phone/dev.sh` on its own lists the rest. It runs without a window, on Linux with KVM. Set up once:
+`app style` opens a page with every colour, size and part. `phone/dev.sh` on its own lists the rest. It runs without a window, on Linux with KVM. Set up once:
 
 1. Java 17: `mise install java@temurin-17`.
 2. Google's [command-line tools](https://developer.android.com/studio#command-line-tools-only), unpacked to `~/Android/Sdk/cmdline-tools/latest`.

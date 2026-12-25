@@ -1,6 +1,6 @@
 # Ostrakon design system
 
-Version: 6.8.0
+Version: 6.9.0
 
 What the terminal mod (the pane, the band and the prompt hint, in `plugin/`), the phone's web app (`server/public/`) and the phone app (`phone/`, §10) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the web app, `phone/src/theme.ts` for the phone app. Where a section says "the phone", it means the web app; §10 says what the phone app does.
 
@@ -188,12 +188,12 @@ Strings the surfaces or the docs depend on, each checked word for word in every 
 <!-- check: copy -->
 | Text | Files | Use |
 |---|---|---|
-| `hub offline` | plugin/hooks/register.tsx, server/public/app.js, docs/SPEC.md | the status while the hub can't be reached |
+| `hub offline` | plugin/hooks/register.tsx, server/public/app.js, phone/src/state.ts, docs/SPEC.md | the status while the hub can't be reached |
 | `out · ostrakon update` | plugin/src/update.ts, docs/SPEC.md, README.md | the footer's dim notice when a newer release is out: `0.10.0 out · ostrakon update` |
 | `restart to use` | plugin/src/update.ts, docs/SPEC.md, README.md | the footer's dim notice once the code on disk is newer than the session's |
-| `queued` | plugin/hooks/register.tsx, server/public/app.js | changes not yet at the hub |
+| `queued` | plugin/hooks/register.tsx, server/public/app.js, phone/src/state.ts | changes not yet at the hub |
 | `edit kept as a new note` | plugin/src/ui/look.ts, docs/SPEC.md | the footer's status, beside the hub's refusal, after a newer copy replaced an edit the hub refused, which was saved as a new note |
-| `unfiled` | plugin/src/ui/pane.tsx, server/public/app.js, server/public/index.html | a note with no project |
+| `unfiled` | plugin/src/ui/pane.tsx, server/public/app.js, server/public/index.html, phone/src/list.ts | a note with no project |
 | `◆ from Claude` | plugin/src/ui/look.ts, docs/SPEC.md | the pane's legend while a `◆` row shows |
 | `From Claude` | server/public/app.js | what the phone's `◆` reads as |
 | `Proposed by Claude` | server/public/app.js, docs/SPEC.md | the phone's heading for proposals |
@@ -207,20 +207,20 @@ Strings the surfaces or the docs depend on, each checked word for word in every 
 | `This note is gone.` | plugin/src/ui/look.ts, docs/SPEC.md | the reader once its note is deleted: `This note is gone. ⏎ back` |
 | `Archived · u undo` | plugin/src/ui/look.ts, docs/SPEC.md | the pane's archive toast |
 | `Please look at these notes from my ostrakon:` | plugin/src/ui/look.ts, docs/SPEC.md | the bundle's first line |
-| `· waiting to sync` | server/public/app.js | after Save, until the hub has the note |
-| `· synced` | server/public/app.js | once it has |
-| `· the hub wouldn't take it` | server/public/app.js | the hub refused the note just saved |
-| `A note… will sync when back online` | server/public/app.js, docs/SPEC.md | the field's placeholder offline |
-| `Another…` | server/public/app.js, docs/SPEC.md | the field's placeholder after a save |
+| `· waiting to sync` | server/public/app.js, phone/src/ui/writing-bar.tsx | after Save, until the hub has the note |
+| `· synced` | server/public/app.js, phone/src/ui/writing-bar.tsx | once it has |
+| `· the hub wouldn't take it` | server/public/app.js, phone/src/ui/writing-bar.tsx | the hub refused the note just saved |
+| `A note… will sync when back online` | server/public/app.js, phone/src/ui/writing-bar.tsx, docs/SPEC.md | the field's placeholder offline |
+| `Another…` | server/public/app.js, phone/src/ui/writing-bar.tsx, docs/SPEC.md | the field's placeholder after a save |
 | `unfiled · tap a project to file` | server/public/app.js, docs/SPEC.md | the hint under the chips |
 | `Mark sent` | server/public/app.js, docs/SPEC.md | the sheet action |
 | `used elsewhere; leaves open notes` | server/public/app.js, docs/SPEC.md | its subtitle |
 | `folded · showing matches` | server/public/app.js, docs/SPEC.md | a folded group during a search |
-| `Only this phone has it.` | server/public/app.js, docs/SPEC.md | under a refused note |
-| `Nothing open` | server/public/index.html, docs/SPEC.md | the empty inbox |
-| `Your notes land here, sorted by project.` | server/public/index.html, docs/SPEC.md | under it |
-| `Connect this phone` | server/public/index.html, docs/SPEC.md | first run |
-| `Notes sync through your ostrakon hub.` | server/public/index.html | under it |
+| `Only this phone has it.` | server/public/app.js, phone/src/ui/notes.tsx, docs/SPEC.md | under a refused note |
+| `Nothing open` | server/public/index.html, phone/src/app/index.tsx, docs/SPEC.md | the empty inbox |
+| `Your notes land here, sorted by project.` | server/public/index.html, phone/src/app/index.tsx, docs/SPEC.md | under it |
+| `Connect this phone` | server/public/index.html, phone/src/ui/connect.tsx, docs/SPEC.md | first run |
+| `Notes sync through your ostrakon hub.` | server/public/index.html, phone/src/ui/connect.tsx | under it |
 | `Paste a hub token instead` | server/public/index.html, docs/SPEC.md | the folded token form |
 | `Archived and sent notes aren't searched.` | server/public/index.html, docs/SPEC.md | a search with no match |
 | `File under` | server/public/index.html, docs/SPEC.md | the project picker's title |
@@ -306,7 +306,7 @@ Things that move: the phone's swipe, sheets, drawers and the editor (rise over a
 
 ## 10. The phone app
 
-The app for iPhone and Android (`phone/`, built with Expo). It should feel like an app made for that phone, and still be recognisably ostrakon: **the phone's own controls, ostrakon's colours, words and marks.** The app's first screen is a style page that draws everything below, so a change can be seen in light, dark and large text.
+The app for iPhone and Android (`phone/`, built with Expo). It should feel like an app made for that phone, and still be recognisably ostrakon: **the phone's own controls, ostrakon's colours, words and marks.** A style page in the app draws everything below, so a change can be seen in light, dark and large text (`phone/dev.sh app style`).
 
 ### What comes from where
 
@@ -362,9 +362,11 @@ Text is size / line height / weight.
 | File under | every project, from the writing bar | Its search has the keyboard as it opens. `unfiled` is always last. Choosing goes straight back to the note. |
 | Quiet button | everything else | Grey fill, no border. |
 | Project group | a project's notes | Dot and name above one card. Never a card inside a card. |
-| Note row | a note in a list | Three lines of text at most, then where it's from and its age. The whole row opens the note, so it has no arrow or `⋯`. |
-| Offline line | the hub can't be reached | Under the title, in the warning colour. While sync works it isn't there. |
-| Refused note | a note the hub wouldn't take | The only thing on the error colour. Says why, and `Only this phone has it.` |
+| Note row | a note in a list | Three lines of text at most, then where it's from and its age. The whole row opens the note, so it has no arrow or `⋯`. Until there's a page to open, it's plain text, not a button that's off. |
+| Status line | the hub can't be reached, the phone isn't connected, or it can't save | Under the title, an icon and a few words in the warning colour, with what's queued. One at a time. While everything works it isn't there. |
+| Connect | no hub yet, or its token no longer works | Two numbered steps, then **Scan code**, then **Enter address and token** as a quiet button. It takes the list's place only while there are no notes to show; otherwise the status line leads to it. |
+| Hub button | the hub's address and state, and Disconnect | At the top of the list. |
+| Refused note | a note the hub wouldn't take | The only thing on the error colour. Says why, and `Only this phone has it.` Discard asks first. |
 | Icon | an action, beside its word | Apple's symbols on iPhone, Google's on Android, each named once in `phone/src/ui/icon.tsx`. |
 
 **The accent** is for the primary button, the edge of an open writing bar, the text cursor and `◆`. Nothing else, so it keeps meaning "act" or "from Claude".
@@ -375,7 +377,7 @@ Text is size / line height / weight.
 |---|---|---|
 | File under | a sheet over the list | covers the list, under the header |
 | Card corners | 22 | 16 |
-| Page title | large, shrinks as the list scrolls | Android's own header |
+| Page title | small and centred, never a large title (scrolling a list under one can hang the app) | Android's own header |
 
 Everything else is the same on both. Search is a button at the top of both, since the writing bar has the bottom.
 
@@ -394,6 +396,11 @@ Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing i
 ## 12. Changelog
 
 Newest first. Each entry is a heading `### <version> — <YYYY-MM-DD>`, then one or more `- Change:` lines and one or more `- Why:` lines. The newest entry ends with `Fingerprint: <hash>` of the design values in the code (`bun tools/check-design.ts --fingerprint` prints it). Versions: major when a meaning changes or something goes (a glyph means something else, a colour role moves); minor when something is added; patch for a value tweak or a doc fix. Entries are never removed.
+
+### 6.9.0 — 2026-12-26
+- Change: The phone app has its first screens: the notes list, Connect, scanning a code, an address form and Hub. §10 gains Connect and the hub button, and the offline line becomes the status line, which also says when the phone isn't connected or can't save. The phone app's files join the copy table (§6). The style page is no longer the first screen.
+- Why: The phone can now show and save real notes, so it has to say how to connect and what's wrong when it can't, in the web app's words.
+Fingerprint: e021ff4ee51b
 
 ### 6.8.0 — 2026-12-24
 - Change: The phone app writes from a bar that is always at the bottom of the list, with its projects in it, in place of a New note button that opened a sheet or a page. Search moves from the bottom to a button at the top. §10 gains the writing bar, project chips and File under, and loses New note and `SIZE.floating`.

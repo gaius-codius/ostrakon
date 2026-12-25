@@ -10,9 +10,11 @@ import { openDatabaseSync } from 'expo-sqlite'
 import { AppState, Platform } from 'react-native'
 
 import { type HubLink, openConnection, type Secrets } from './connection'
+import { type Connecting, openConnecting } from './connecting'
 import type { Value } from './db'
-import type { Fetch } from './hub'
+import type { Connection, Fetch } from './hub'
 import { type Files, openNotes } from './open'
+import { pair, readScan, readTyped, type Scanned } from './pairing'
 import type { Store } from './store'
 
 // Folders in the app's documents, each with a database and its -wal and -shm files, so they move in
@@ -62,7 +64,13 @@ const random = (n: number) => {
   return Uint8Array.from(bytes.slice(0, n))
 }
 
-export type Phone = { store: Store; hub: HubLink }
+export type Phone = {
+  store: Store
+  hub: HubLink
+  // Reading a scan or what was typed, and connecting to the hub it names.
+  read: { scan: (text: string) => Scanned | null; typed: (typed: Connection) => ReturnType<typeof readTyped> }
+  connecting: Connecting
+}
 
 let phone: Phone | undefined
 
@@ -75,7 +83,10 @@ export const openPhone = (): Phone => {
     app: Constants.expoConfig?.version ?? 'unknown',
     random,
   })
-  const hub = openConnection(store, secrets, fetch as unknown as Fetch, { isHttpAllowed: __DEV__ })
+  const ask = fetch as unknown as Fetch
+  // A test hub on this network has no https.
+  const isHttpAllowed = __DEV__
+  const hub = openConnection(store, secrets, ask, { isHttpAllowed })
   const follow = (state: string | null | undefined) => {
     if (state === 'active') hub.wake()
     // `inactive` is iOS passing through (a call, the app switcher), often back to active.
@@ -83,6 +94,11 @@ export const openPhone = (): Phone => {
   }
   AppState.addEventListener('change', follow)
   follow(AppState.currentState)
-  phone = { store, hub }
+  const read = {
+    scan: (text: string) => readScan(text, isHttpAllowed),
+    typed: (typed: Connection) => readTyped(typed, isHttpAllowed),
+  }
+  const connecting = openConnecting(hub, found => pair(ask, found), store.onlyHere)
+  phone = { store, hub, read, connecting }
   return phone
 }

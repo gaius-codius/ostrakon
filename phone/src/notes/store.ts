@@ -363,6 +363,8 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     cursor,
     // Everything is being pulled again after the hub changed runs.
     isRebuilding: () => get('rebuilding') === '1',
+    // Whether everything the hub has arrived, at least once since the last hub or run.
+    hasAll: () => get('seenAt') !== null && get('rebuilding') === null,
 
     // The unsent changes, oldest first: at most `count`, and about `bytes` of text, but always one.
     unsent: (count: number, bytes: number): Unsent[] => {
