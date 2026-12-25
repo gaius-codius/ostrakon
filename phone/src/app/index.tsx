@@ -1,20 +1,31 @@
 import { Stack } from 'expo-router'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { ScrollView, StyleSheet, View } from 'react-native'
 
+import type { Place } from '../places'
 import { type ColourName, SPACE, TYPE, type TypeName } from '../theme'
 import { Button } from '../ui/button'
 import { ICON, Icon, type IconName } from '../ui/icon'
-import { NEW_NOTE_ROOM, NewNote } from '../ui/new-note'
 import { Dot, Group, NoteRow, OfflineLine, RefusedNote } from '../ui/notes'
 import { Txt } from '../ui/text'
 import { PALETTE, useTheme } from '../ui/use-theme'
+import { WritingBar } from '../ui/writing-bar'
 
 // The style page (docs/DESIGN.md §10): every value and component the app is built from, drawn by
 // the app itself, so a change shows on a real screen in light, dark and large text. It is the first
 // screen until the notes list replaces it.
 
 const nothing = () => {}
+
+const PLACES: Place[] = [
+  { key: 'github.com/example/cc', name: 'cc', open: 3 },
+  { key: 'github.com/example/nota', name: 'nota', open: 1 },
+  { key: 'github.com/example/infra', name: 'infra', open: 2 },
+  { key: 'github.com/example/docs', name: 'docs', open: 0 },
+  { key: 'github.com/example/a-project-with-a-long-name', name: 'a-project-with-a-long-name', open: 12 },
+]
+
+type Written = { id: number; text: string; project: string | null }
 
 const Section = ({ name, children }: { name: string; children: ReactNode }) => (
   <View style={styles.section}>
@@ -34,18 +45,39 @@ const Swatch = ({ name, value, border }: { name: string; value: string; border: 
 
 export default function StylePage() {
   const { tone, colour } = useTheme()
+  // What the writing bar saves here lasts until the app reloads.
+  const [written, setWritten] = useState<Written[]>([])
+  const last = written.find(note => note.project !== null)?.project ?? null
+  const onSave = (text: string, project: string | null) => {
+    setWritten(notes => [{ id: notes.length, text, project }, ...notes])
+    return true
+  }
   return (
-    <>
-      <Stack.Screen options={{ title: 'Style', headerLargeTitleEnabled: true }} />
+    <View style={styles.screen}>
+      <Stack.Screen options={{ title: 'Style' }} />
       <Stack.SearchBar
         placeholder='Search'
-        allowToolbarIntegration
+        placement='integratedButton'
+        allowToolbarIntegration={false}
         headerIconColor={colour.text}
         hintTextColor={colour.dim}
         textColor={colour.text}
         onChangeText={nothing}
       />
-      <ScrollView contentInsetAdjustmentBehavior='automatic' contentContainerStyle={styles.page}>
+      <ScrollView contentInsetAdjustmentBehavior='automatic' style={styles.screen} contentContainerStyle={styles.page}>
+        {written.length > 0 && (
+          <Section name='Written here'>
+            {[...new Set(written.map(note => note.project))].map(project => (
+              <Group key={project} project={project} name={PLACES.find(place => place.key === project)?.name ?? 'unfiled'}>
+                {written
+                  .filter(note => note.project === project)
+                  .map((note, i) => (
+                    <NoteRow key={note.id} isFirst={i === 0} text={note.text} age='now' by='you' onPress={nothing} />
+                  ))}
+              </Group>
+            ))}
+          </Section>
+        )}
         <Section name='Notes'>
           <OfflineLine queued={2} />
           <RefusedNote
@@ -112,13 +144,14 @@ export default function StylePage() {
           </View>
         </Section>
       </ScrollView>
-      <NewNote onPress={nothing} />
-    </>
+      <WritingBar places={PLACES} last={last} onSave={onSave} />
+    </View>
   )
 }
 
 const styles = StyleSheet.create({
-  page: { paddingHorizontal: SPACE.gutter, paddingTop: SPACE.l, paddingBottom: NEW_NOTE_ROOM, gap: SPACE.xl * 2 },
+  screen: { flex: 1 },
+  page: { paddingHorizontal: SPACE.gutter, paddingVertical: SPACE.l, gap: SPACE.xl * 2 },
   section: { gap: SPACE.l },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.m },
   swatch: { width: 96, gap: SPACE.xs, alignItems: 'flex-start' },
