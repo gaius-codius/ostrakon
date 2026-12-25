@@ -216,11 +216,14 @@ describe('an answer this app cannot read', () => {
     return store
   }
 
-  // The second is as late, said in another time zone.
-  test.each([[{}], [{ updated: '2999-01-01T00:00:00.000-05:00' }]])('counts when it is as new as what was sent: %j', async raw => {
-    const store = await answering(raw)
-    expect([store.snapshot().queued, texts(store)]).toEqual([0, ['mine']])
-  })
+  // The second is an hour from now, in a time zone where it reads as earlier.
+  test.each([[{}], [{ updated: new Date(Date.now() - 4 * 3_600_000).toISOString().replace('Z', '-05:00') }]])(
+    'counts when it is as new as what was sent: %j',
+    async raw => {
+      const store = await answering(raw)
+      expect([store.snapshot().queued, texts(store)]).toEqual([0, ['mine']])
+    },
+  )
 
   test.each([[{ text: undefined }], [{ updated: undefined }], [{ updated: '2000-01-01T00:00:00.000Z' }]])('not with %j', async raw => {
     const store = await answering(raw)
