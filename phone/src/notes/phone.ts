@@ -11,8 +11,9 @@ import { AppState, Platform } from 'react-native'
 
 import { type HubLink, openConnection, type Secrets } from './connection'
 import type { Value } from './db'
-import type { Fetch } from './hub'
+import type { Connection, Fetch } from './hub'
 import { type Files, openNotes } from './open'
+import { type Paired, pairScanned, pairTyped, readScan, type Scanned } from './pairing'
 import type { Store } from './store'
 
 // Folders in the app's documents, each with a database and its -wal and -shm files, so they move in
@@ -62,7 +63,11 @@ const random = (n: number) => {
   return Uint8Array.from(bytes.slice(0, n))
 }
 
-export type Phone = { store: Store; hub: HubLink }
+export type Phone = {
+  store: Store
+  hub: HubLink
+  pairing: { read: (text: string) => Scanned | null; scanned: (found: Scanned) => Promise<Paired>; typed: (typed: Connection) => Promise<Paired> }
+}
 
 let phone: Phone | undefined
 
@@ -75,7 +80,10 @@ export const openPhone = (): Phone => {
     app: Constants.expoConfig?.version ?? 'unknown',
     random,
   })
-  const hub = openConnection(store, secrets, fetch as unknown as Fetch, { isHttpAllowed: __DEV__ })
+  const ask = fetch as unknown as Fetch
+  // A test hub on this network has no https.
+  const isHttpAllowed = __DEV__
+  const hub = openConnection(store, secrets, ask, { isHttpAllowed })
   const follow = (state: string | null | undefined) => {
     if (state === 'active') hub.wake()
     // `inactive` is iOS passing through (a call, the app switcher), often back to active.
@@ -83,6 +91,11 @@ export const openPhone = (): Phone => {
   }
   AppState.addEventListener('change', follow)
   follow(AppState.currentState)
-  phone = { store, hub }
+  const pairing = {
+    read: (text: string) => readScan(text, isHttpAllowed),
+    scanned: (found: Scanned) => pairScanned(ask, found),
+    typed: (typed: Connection) => pairTyped(ask, typed, isHttpAllowed),
+  }
+  phone = { store, hub, pairing }
   return phone
 }

@@ -93,7 +93,7 @@ export const testHub = (now?: () => number) => {
   const fetch: Fetch = async (url, { signal, headers, method, body }) => {
     const request = new Request(url, { method, headers, body })
     const { pathname, search } = new URL(url)
-    asked.push({ method: request.method, path: pathname + search, notes: body ? (JSON.parse(body) as { notes: unknown[] }).notes.length : 0 })
+    asked.push({ method: request.method, path: pathname + search, notes: body ? ((JSON.parse(body) as { notes?: unknown[] }).notes?.length ?? 0) : 0 })
     const gone = new Promise<never>((_, reject) => {
       if (signal.aborted) reject(new Error('aborted'))
       signal.addEventListener('abort', () => reject(new Error('aborted')))

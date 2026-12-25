@@ -501,7 +501,11 @@ A machine that stays on, with Bun installed, systemd (for the unit in `server/`)
 ---
 
 ### 9.6 Phone app: notes and sync (`phone/src/notes/`)
-The app keeps its own copy of the hub's notes and syncs it over the API in §9.2. It isn't on a screen yet.
+The app keeps its own copy of the hub's notes and syncs it over the API in §9.2. It shows the open notes by project and saves new ones; opening, editing, searching and archiving are still to come.
+
+- **Pairing** (`pairing.ts`): scanning the QR code `ostrakon pair` shows trades its one-time code for the token (`POST /api/pair/claim`). By hand, **Enter address and token** takes the hub's address (`https://` can be left out) and its token, or a pasted pairing link. The token is tried on the hub before anything is kept. Only `https://` is accepted, except in a development build.
+- **The list** has the web app's order (§9.3): projects by their newest note, `unfiled` last. Above it, only when true: that the notes were damaged and how many were kept, that the phone isn't connected, `hub offline · 2 queued` or that it can't save, then the notes the hub wouldn't take, each with **Retry** and **Discard**.
+- **The draft** in the writing bar, with its project, is stored 0.4 s after the last change and as the app leaves the screen, and comes back when it opens.
 
 - **Storage** (`store.ts`): one SQLite database, WAL with `synchronous = FULL` (and `fullfsync` for Apple's systems), so a commit is on the disk when it returns. Its version is `user_version`; a database from a newer app is refused and left alone.
 

@@ -10,10 +10,12 @@ export const ICON = {
   copy: { ios: 'doc.on.doc', android: 'content_copy' },
   down: { ios: 'chevron.down', android: 'keyboard_arrow_down' },
   edit: { ios: 'pencil', android: 'edit' },
+  hub: { ios: 'server.rack', android: 'dns' },
   move: { ios: 'folder', android: 'folder' },
   offline: { ios: 'icloud.slash', android: 'cloud_off' },
   open: { ios: 'chevron.right', android: 'chevron_right' },
   search: { ios: 'magnifyingglass', android: 'search' },
+  problem: { ios: 'exclamationmark.triangle', android: 'warning' },
   sent: { ios: 'arrow.up.right', android: 'north_east' },
 } as const satisfies Record<string, SymbolViewProps['name']>
 

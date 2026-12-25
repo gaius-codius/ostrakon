@@ -1,0 +1,87 @@
+import { Stack, useRouter } from 'expo-router'
+import { type ComponentRef, useRef, useState } from 'react'
+import { ScrollView, StyleSheet, TextInput, type TextInputProps, View } from 'react-native'
+
+import { RADIUS, SIZE, SPACE, TYPE } from '../theme'
+import { Button } from '../ui/button'
+import { Txt } from '../ui/text'
+import { useConnect } from '../ui/use-connect'
+import { usePhone } from '../ui/use-phone'
+import { useTheme } from '../ui/use-theme'
+
+type FieldProps = Omit<TextInputProps, 'style'> & { label: string; field?: React.RefObject<ComponentRef<typeof TextInput> | null> }
+
+const Field = ({ label, field, ...props }: FieldProps) => {
+  const { colour } = useTheme()
+  return (
+    <View style={styles.field}>
+      <Txt type='heading'>{label}</Txt>
+      <TextInput
+        ref={field}
+        accessibilityLabel={label}
+        placeholderTextColor={colour.dim}
+        selectionColor={colour.accent}
+        autoCapitalize='none'
+        autoCorrect={false}
+        style={[styles.input, { color: colour.text, backgroundColor: colour.surface, borderColor: colour.line }]}
+        {...props}
+      />
+    </View>
+  )
+}
+
+export default function AddressScreen() {
+  const router = useRouter()
+  const { pairing } = usePhone()
+  const { run, isBusy, problem } = useConnect()
+  const [address, setAddress] = useState('')
+  const [token, setToken] = useState('')
+  const second = useRef<ComponentRef<typeof TextInput>>(null)
+  const connect = async () => {
+    if (await run(() => pairing.typed({ address, token }))) router.dismissTo('/')
+  }
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior='automatic'
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps='handled'
+      contentContainerStyle={styles.page}
+    >
+      <Stack.Screen options={{ title: 'Enter address' }} />
+      <Field
+        label='Hub address'
+        placeholder='https://'
+        keyboardType='url'
+        textContentType='URL'
+        returnKeyType='next'
+        submitBehavior='submit'
+        value={address}
+        onChangeText={setAddress}
+        onSubmitEditing={() => second.current?.focus()}
+      />
+      <Field
+        label='Token'
+        field={second}
+        secureTextEntry
+        textContentType='none'
+        autoComplete='off'
+        returnKeyType='go'
+        value={token}
+        onChangeText={setToken}
+        onSubmitEditing={connect}
+      />
+      {problem !== '' && (
+        <View accessible accessibilityLiveRegion='assertive'>
+          <Txt colour='errorText'>{problem}</Txt>
+        </View>
+      )}
+      <Button kind='primary' label={isBusy ? 'Connecting…' : 'Connect'} isDisabled={isBusy || address.trim() === ''} onPress={connect} />
+    </ScrollView>
+  )
+}
+
+const styles = StyleSheet.create({
+  page: { paddingHorizontal: SPACE.gutter, paddingVertical: SPACE.l, gap: SPACE.l },
+  field: { gap: SPACE.s },
+  input: { minHeight: SIZE.button, borderRadius: RADIUS.control, borderWidth: 1, paddingHorizontal: SPACE.l, fontSize: TYPE.body.fontSize },
+})
