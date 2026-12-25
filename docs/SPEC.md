@@ -399,7 +399,7 @@ A machine that stays on, with Bun installed, systemd (for the unit in `server/`)
 ### 9.2 Service (`server/`)
 - **Runtime:** Bun, `server/hub.ts` (with `server/requests.ts` for filing), and `bun:sqlite` (table `notes(id PRIMARY KEY, doc TEXT, updated TEXT, origin TEXT, seq INTEGER)`, and `requests` for filing; `seq` is a server-assigned, monotonic change counter used as the pull cursor, shared by both).
 - **API:**
-  - `GET /api/changes?since=<seq>&wait=25`: long poll. Returns `{ notes, cursor }`.
+  - `GET /api/changes?since=<seq>&wait=25`: long poll. Returns `{ notes, cursor }`, at most 500 notes, or `limit=<n>` for fewer (a phone on a slow connection).
   - `POST /api/notes`: a batch upsert. The server applies §6.3 per note and returns the winners.
   - `GET /api/projects`: known projects, for the phone's picker.
   - `POST /api/jot`: `{ text, project?, source? }` makes one note; what an iOS Shortcut, `curl` or another sender (a Slack bot) sends. Without `source` it's the phone's (`by: phone`, `origin: iphone`); with one it's yours (`by: you`) and `origin` is the source, a short name (letters, digits, `.`, `_`, `-`; at most 64). A project is matched by key or name; an unknown one leaves the note unfiled.

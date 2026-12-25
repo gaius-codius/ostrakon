@@ -20,7 +20,7 @@ import { mergeAll } from '../plugin/src/merge'
 import { labelOf, labelsOf } from '../plugin/src/model'
 import { AWAY_HELP, awayText, memoPathOf, randomTag, saysUsed, usedMemo } from '../plugin/src/store'
 import { ulid } from '../plugin/src/ulid'
-import { MAX_BYTES, TOO_LONG, isTooLong } from './cap'
+import { MAX_BYTES, TOO_LONG, isTooLong } from '../plugin/src/cap'
 
 export { MAX_BYTES }
 

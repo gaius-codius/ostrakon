@@ -169,7 +169,7 @@ const request = async (path, init) => {
   return response.json()
 }
 
-// The longest note text the hub takes, in UTF-8 bytes (server/cap.ts). A note already over it, from
+// The longest note text the hub takes, in UTF-8 bytes (plugin/src/cap.ts). A note already over it, from
 // before the cap, may keep its text or shrink, never grow.
 const MAX_BYTES = 64 * 1024
 const TOO_LONG = `Too long: a note holds at most ${MAX_BYTES / 1024} KB`
