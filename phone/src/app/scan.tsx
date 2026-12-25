@@ -1,9 +1,9 @@
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { Stack, useRouter } from 'expo-router'
 import { useEffect, useRef } from 'react'
-import { Linking, ScrollView, StyleSheet, View } from 'react-native'
+import { AppState, Linking, ScrollView, StyleSheet, View } from 'react-native'
 
-import { NOT_A_CODE } from '../notes/pairing'
+import { CODE_USED, NOT_A_CODE } from '../notes/pairing'
 import { RADIUS, SPACE } from '../theme'
 import { Button } from '../ui/button'
 import { Txt } from '../ui/text'
@@ -14,9 +14,9 @@ const AGAIN_MS = 3000
 
 export default function ScanScreen() {
   const router = useRouter()
-  const { pairing } = usePhone()
+  const { read } = usePhone()
   const { run, isBusy, problem, setProblem } = useConnect()
-  const [permission, ask] = useCameraPermissions()
+  const [permission, ask, look] = useCameraPermissions()
   // The camera sees the same code many times a second. One that failed is tried again after a while.
   const last = useRef('')
   const canAsk = permission?.canAskAgain ?? true
@@ -24,16 +24,27 @@ export default function ScanScreen() {
   useEffect(() => {
     if (isWaiting) ask()
   }, [isWaiting, ask])
+  // It may have been allowed in Settings meanwhile.
+  useEffect(() => {
+    const back = AppState.addEventListener('change', state => {
+      if (state === 'active') look()
+    })
+    return () => back.remove()
+  }, [look])
 
   const scanned = async (text: string) => {
     if (isBusy || text === last.current) return
     last.current = text
-    const found = pairing.read(text)
-    if (found && (await run(() => pairing.scanned(found)))) return router.dismissTo('/')
-    if (!found) setProblem(NOT_A_CODE)
-    setTimeout(() => {
-      last.current = ''
-    }, AGAIN_MS)
+    const found = read.scan(text)
+    if (!found) return setProblem(NOT_A_CODE)
+    const outcome = await run(found)
+    if (outcome?.kind === 'connected') router.dismissTo('/')
+    else if (outcome?.kind === 'declined') router.back()
+    // A used code stays used.
+    else if (outcome?.kind === 'failed' && outcome.reason !== CODE_USED)
+      setTimeout(() => {
+        if (last.current === text) last.current = ''
+      }, AGAIN_MS)
   }
   return (
     <ScrollView contentInsetAdjustmentBehavior='automatic' contentContainerStyle={styles.page}>

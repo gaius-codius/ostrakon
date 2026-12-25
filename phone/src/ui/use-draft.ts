@@ -1,40 +1,22 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { AppState } from 'react-native'
 
-import type { Draft, Store } from '../notes/store'
+import { openDraft } from '../notes/draft'
+import type { Store } from '../notes/store'
 
-// Long enough that typing isn't held up by a write per letter.
-const PAUSE_MS = 400
-
-// Keeps what's being typed: after a pause, and at once when the app leaves the screen.
+// What's being typed, kept as it's typed and when the app leaves the screen. `isKept` is false while
+// the phone can't store it.
 export const useDraft = (store: Store) => {
-  const waiting = useRef<{ draft: Draft; timer: ReturnType<typeof setTimeout> } | null>(null)
-  const flush = useCallback(() => {
-    if (!waiting.current) return
-    clearTimeout(waiting.current.timer)
-    store.setDraft(waiting.current.draft)
-    waiting.current = null
-  }, [store])
+  const [isKept, setIsKept] = useState(true)
+  const [draft] = useState(() => openDraft(store, setIsKept))
   useEffect(() => {
     const follow = AppState.addEventListener('change', state => {
-      if (state !== 'active') flush()
+      if (state !== 'active') draft.flush()
     })
     return () => {
       follow.remove()
-      flush()
+      draft.flush()
     }
-  }, [flush])
-  const keep = useCallback(
-    (draft: Draft) => {
-      if (waiting.current) clearTimeout(waiting.current.timer)
-      waiting.current = { draft, timer: setTimeout(flush, PAUSE_MS) }
-    },
-    [flush],
-  )
-  // Once saved, the note's own transaction has taken the draft away: an older one mustn't come back.
-  const drop = useCallback(() => {
-    if (waiting.current) clearTimeout(waiting.current.timer)
-    waiting.current = null
-  }, [])
-  return { keep, drop }
+  }, [draft])
+  return { keep: draft.keep, drop: draft.drop, isKept }
 }

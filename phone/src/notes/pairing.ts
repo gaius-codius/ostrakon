@@ -68,17 +68,18 @@ const tryOut = async (fetch: Fetch, connection: Connection, ms: number): Promise
   }
 }
 
-export const pairScanned = (fetch: Fetch, scanned: Scanned, ms = PAIR_MS): Promise<Paired> =>
+export const pair = (fetch: Fetch, scanned: Scanned, ms = PAIR_MS): Promise<Paired> =>
   'code' in scanned ? claim(fetch, scanned.address, scanned.code, ms) : tryOut(fetch, scanned, ms)
 
-// Typed in: `https://` may be left out, and a whole pairing link may be pasted as the address.
-export const pairTyped = async (fetch: Fetch, typed: Connection, isHttpAllowed = false, ms = PAIR_MS): Promise<Paired> => {
+// Typed in: `https://` may be left out, and a whole pairing link pasted as the address. A token of its
+// own goes before whatever the link holds, which may have expired.
+export const readTyped = (typed: Connection, isHttpAllowed = false): { found: Scanned } | { reason: string } => {
   const text = typed.address.trim()
   const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`
-  const link = readScan(url, isHttpAllowed)
-  if (link) return pairScanned(fetch, link, ms)
   const address = text === '' ? null : hubAddress(url, isHttpAllowed)
-  if (address === null) return { ok: false, reason: BAD_ADDRESS }
+  if (address === null) return { reason: BAD_ADDRESS }
   const token = typed.token.trim()
-  return token === '' ? { ok: false, reason: NO_TOKEN } : tryOut(fetch, { address, token }, ms)
+  if (token !== '') return { found: { address, token } }
+  const link = readScan(url, isHttpAllowed)
+  return link ? { found: link } : { reason: NO_TOKEN }
 }

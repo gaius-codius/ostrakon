@@ -98,15 +98,16 @@ export const openConnection = (
     subscribe: listeners.add,
 
     // Connects to a hub, or gives the one it has a new token, which keeps everything. Another hub
-    // takes the place of this one: with notes only this phone has, only when `isDiscarding`.
-    connect: ({ address: typed, token: typedToken }: Connection, isDiscarding = false): Moved => {
+    // takes the place of this one: with notes only this phone has, only when
+    // the person agreed to lose that many (`agreed`): more may have come since they were asked.
+    connect: ({ address: typed, token: typedToken }: Connection, agreed = 0): Moved => {
       const address = hubAddress(typed, isHttpAllowed)
       if (address === null) return { ok: false, reason: BAD_ADDRESS }
       const token = typedToken.trim()
       if (token === '') return { ok: false, reason: NO_TOKEN }
       const from = store.address()
       const unsent = from === null || from === address ? 0 : store.onlyHere()
-      if (unsent > 0 && !isDiscarding) return { ok: false, unsent }
+      if (unsent > agreed) return { ok: false, unsent }
       stop()
       let before: string | null = null
       try {
@@ -114,7 +115,7 @@ export const openConnection = (
       } catch {}
       try {
         secrets.set(JSON.stringify({ address, token } satisfies Connection))
-        store.moveTo(address, isDiscarding)
+        store.moveTo(address, unsent > 0)
       } catch {
         const kept = before
         if (kept !== null) quietly(() => secrets.set(kept))
@@ -125,13 +126,13 @@ export const openConnection = (
       return { ok: true }
     },
 
-    // Leaves the hub. Its notes go from the phone, and with `isDiscarding` those only here do too.
-    disconnect: (isDiscarding = false): Moved => {
+    // Leaves the hub. Its notes go from the phone, and up to `agreed` that are only here do too.
+    disconnect: (agreed = 0): Moved => {
       const unsent = store.address() === null ? 0 : store.onlyHere()
-      if (unsent > 0 && !isDiscarding) return { ok: false, unsent }
+      if (unsent > agreed) return { ok: false, unsent }
       stop()
       try {
-        store.moveTo(null, isDiscarding)
+        store.moveTo(null, unsent > 0)
       } catch {
         load()
         return { ok: false, reason: CANT_KEEP }

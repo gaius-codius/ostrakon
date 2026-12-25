@@ -32,13 +32,15 @@ const Field = ({ label, field, ...props }: FieldProps) => {
 
 export default function AddressScreen() {
   const router = useRouter()
-  const { pairing } = usePhone()
-  const { run, isBusy, problem } = useConnect()
+  const { read } = usePhone()
+  const { run, isBusy, problem, setProblem } = useConnect()
   const [address, setAddress] = useState('')
   const [token, setToken] = useState('')
   const second = useRef<ComponentRef<typeof TextInput>>(null)
   const connect = async () => {
-    if (await run(() => pairing.typed({ address, token }))) router.dismissTo('/')
+    const typed = read.typed({ address, token })
+    if ('reason' in typed) setProblem(typed.reason)
+    else if ((await run(typed.found))?.kind === 'connected') router.dismissTo('/')
   }
   return (
     <ScrollView

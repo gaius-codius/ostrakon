@@ -151,7 +151,7 @@ describe('leaving a hub', () => {
     hub.meddle(() => Promise.reject(new Error('gone')))
     store.write('unsent', null)
     const { length } = shown
-    expect(link.connect({ address: 'https://b.example', token: 'b' }, true)).toEqual({ ok: true })
+    expect(link.connect({ address: 'https://b.example', token: 'b' }, 1)).toEqual({ ok: true })
     expect(store.snapshot().notes.size).toBe(0)
     await until(() => shown.length > length)
     expect(new Set(shown.slice(length))).toEqual(new Set(['b.example Bearer b']))

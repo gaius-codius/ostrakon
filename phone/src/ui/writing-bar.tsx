@@ -47,6 +47,8 @@ type Props = {
   draft?: Draft | null
   onDraft?: (draft: Draft) => void
   isOffline?: boolean
+  // Why what's typed isn't being kept, or ''.
+  warning?: string
   // Where the note just saved has got to: only here (no hub yet), waiting, at the hub, or refused.
   saved: Saved | null
   // Null once the note is kept on the phone. Otherwise why not, and it stays in the field.
@@ -66,7 +68,7 @@ const SAVED = {
 // tap on the field opens it above the keyboard with the projects and Save. It stays open after a
 // save, for the next note, and closes with the keyboard; what was typed is kept. Put it last in a
 // screen that fills the window, after the list: its scrim covers what comes before it.
-export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = false, saved, onSave }: Props) => {
+export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = false, warning = '', saved, onSave }: Props) => {
   const { colour } = useTheme()
   const { bottom } = useSafeAreaInsets()
   const { height, fontScale } = useWindowDimensions()
@@ -80,7 +82,8 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
   const [isWriting, setIsWriting] = useState(false)
   const [isPicking, setIsPicking] = useState(false)
   const [isSaved, setIsSaved] = useState(false)
-  const [problem, setProblem] = useState('')
+  const [failed, setProblem] = useState('')
+  const problem = failed === '' ? warning : failed
   // Whether the field takes the keyboard back once the picker has gone.
   const willWrite = useRef(false)
 
@@ -97,6 +100,11 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
   const chips = chipPlaces(places, chosen, last)
   const rest = places.length - chips.length
   const name = places.find(place => place.key === chosen)?.name ?? 'unfiled'
+
+  // How the note just saved gets on, for a screen reader.
+  useEffect(() => {
+    if (isSaved && saved !== null && saved !== 'waiting') AccessibilityInfo.announceForAccessibility(SAVED[saved])
+  }, [isSaved, saved])
 
   const type = (value: string) => {
     setText(value)

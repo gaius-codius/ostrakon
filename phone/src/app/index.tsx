@@ -11,7 +11,7 @@ import { Connect } from '../ui/connect'
 import { Icon } from '../ui/icon'
 import { CardPiece, GroupHead, NoteRow, RefusedNote, StatusLine } from '../ui/notes'
 import { Txt } from '../ui/text'
-import { countOf } from '../ui/use-connect'
+import { countOf, useAnnounced } from '../ui/use-connect'
 import { useDraft } from '../ui/use-draft'
 import { useHub, useNotes, usePhone } from '../ui/use-phone'
 import { useTheme } from '../ui/use-theme'
@@ -53,27 +53,32 @@ const useNow = () => {
 const Above = () => {
   const router = useRouter()
   const { store } = usePhone()
-  const { refused, queued } = useNotes()
-  const { link, status } = useHub()
+  const { refused } = useNotes()
+  const { status, state } = useHub()
   const [damage, setDamage] = useState(() => store.damage())
+  const fail = (reason: string) => Alert.alert('Not saved', reason)
   const seen = () => {
     try {
       store.forgetDamage()
-    } catch {}
-    setDamage(null)
+      setDamage(null)
+    } catch {
+      fail(CANT_SAVE)
+    }
   }
-  const fail = (reason: string) => Alert.alert('Not saved', reason)
   const retry = ({ key }: Refused) => {
     const kept = store.retry(key)
     if (!kept.ok) fail(kept.reason)
   }
+  // It may have gone already, with an earlier tap.
+  const drop = (key: Refused['key']) => {
+    if (store.discard(key) === null && store.snapshot().refused.some(item => item.key === key)) fail(CANT_SAVE)
+  }
   const discard = ({ key }: Refused) =>
     Alert.alert('Discard this note?', 'Only this phone has it.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Discard', style: 'destructive', onPress: () => store.discard(key) === null && fail(CANT_SAVE) },
+      { text: 'Discard', style: 'destructive', onPress: () => drop(key) },
     ])
-  const waiting = queued === 0 ? '' : ` · ${queued} queued`
-  const needsPairing = link.kind === 'none' || link.kind === 'unpaired' || status.needsToken
+  useAnnounced(state.isWrong ? state.text : '')
   return (
     <View style={styles.above}>
       {damage && (
@@ -87,15 +92,11 @@ const Above = () => {
           <Button label='OK' onPress={seen} />
         </View>
       )}
-      {needsPairing ? (
+      {state.isWrong && (
         <View style={styles.notice}>
-          <StatusLine icon='problem' text={`${status.needsToken ? 'hub refused the token' : 'not connected to a hub'}${waiting}`} />
-          <Button label='Connect this phone' onPress={() => router.push('/hub')} />
+          <StatusLine icon={status.isOnline === false ? 'offline' : 'problem'} text={state.text} />
+          {state.needsPairing && <Button label='Connect this phone' onPress={() => router.push('/hub')} />}
         </View>
-      ) : status.problem === CANT_SAVE ? (
-        <StatusLine icon='problem' text={CANT_SAVE} />
-      ) : (
-        status.isOnline === false && <StatusLine text={`hub offline${waiting}`} />
       )}
       {refused.length > 0 && (
         <View style={styles.notice}>
@@ -112,14 +113,13 @@ const Above = () => {
 }
 
 const Empty = () => {
-  const { store } = usePhone()
-  const { link, status } = useHub()
-  // The first sync: there may be notes on the way.
-  const isGetting = link.kind === 'paired' && status.isOnline !== false && !status.needsToken && (status.isOnline === null || store.isRebuilding())
+  const { link, hasAll, state } = useHub()
+  // There may be notes at the hub that haven't come yet.
+  const isMissing = link.kind !== 'none' && !hasAll
   return (
     <View style={styles.empty} accessible accessibilityLiveRegion='polite'>
-      <Txt type='label'>{isGetting ? 'Getting your notes…' : 'Nothing open'}</Txt>
-      {!isGetting && <Txt colour='dim'>Your notes land here, sorted by project.</Txt>}
+      <Txt type='label'>{!isMissing ? 'Nothing open' : state.isWrong ? "Your notes haven't arrived yet" : 'Getting your notes…'}</Txt>
+      {!isMissing && <Txt colour='dim'>Your notes land here, sorted by project.</Txt>}
     </View>
   )
 }
@@ -131,7 +131,7 @@ const NotesList = () => {
   const now = useNow()
   const list = useMemo(() => listOf(notes), [notes])
   const items = useMemo(() => itemsOf(list.groups), [list])
-  const { keep, drop } = useDraft(store)
+  const { keep, drop, isKept } = useDraft(store)
   const [draft] = useState(() => store.draft())
   const [savedId, setSavedId] = useState<string | null>(null)
 
@@ -175,6 +175,7 @@ const NotesList = () => {
         last={list.last}
         draft={draft}
         onDraft={keep}
+        warning={isKept ? '' : CANT_SAVE}
         isOffline={status.isOnline === false}
         saved={savedId === null ? null : savedTo(savedId)}
         onSave={save}

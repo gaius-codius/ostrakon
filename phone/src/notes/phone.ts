@@ -10,10 +10,11 @@ import { openDatabaseSync } from 'expo-sqlite'
 import { AppState, Platform } from 'react-native'
 
 import { type HubLink, openConnection, type Secrets } from './connection'
+import { type Connecting, openConnecting } from './connecting'
 import type { Value } from './db'
 import type { Connection, Fetch } from './hub'
 import { type Files, openNotes } from './open'
-import { type Paired, pairScanned, pairTyped, readScan, type Scanned } from './pairing'
+import { pair, readScan, readTyped, type Scanned } from './pairing'
 import type { Store } from './store'
 
 // Folders in the app's documents, each with a database and its -wal and -shm files, so they move in
@@ -66,7 +67,9 @@ const random = (n: number) => {
 export type Phone = {
   store: Store
   hub: HubLink
-  pairing: { read: (text: string) => Scanned | null; scanned: (found: Scanned) => Promise<Paired>; typed: (typed: Connection) => Promise<Paired> }
+  // Reading a scan or what was typed, and connecting to the hub it names.
+  read: { scan: (text: string) => Scanned | null; typed: (typed: Connection) => ReturnType<typeof readTyped> }
+  connecting: Connecting
 }
 
 let phone: Phone | undefined
@@ -91,11 +94,11 @@ export const openPhone = (): Phone => {
   }
   AppState.addEventListener('change', follow)
   follow(AppState.currentState)
-  const pairing = {
-    read: (text: string) => readScan(text, isHttpAllowed),
-    scanned: (found: Scanned) => pairScanned(ask, found),
-    typed: (typed: Connection) => pairTyped(ask, typed, isHttpAllowed),
+  const read = {
+    scan: (text: string) => readScan(text, isHttpAllowed),
+    typed: (typed: Connection) => readTyped(typed, isHttpAllowed),
   }
-  phone = { store, hub, pairing }
+  const connecting = openConnecting(hub, found => pair(ask, found), store.onlyHere)
+  phone = { store, hub, read, connecting }
   return phone
 }

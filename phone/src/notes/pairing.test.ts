@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { pairLink } from '../../../server/hub'
 import { BAD_ADDRESS, NO_TOKEN } from './connection'
 import type { Fetch } from './hub'
-import { CODE_USED, NO_HUB, pairScanned, pairTyped, readScan, TOKEN_REFUSED } from './pairing'
+import { CODE_USED, NO_HUB, pair, readScan, readTyped, TOKEN_REFUSED } from './pairing'
 import { ADDRESS, TOKEN, testHub } from './testing'
 
 // The code `ostrakon pair` would put in its QR.
@@ -46,9 +46,9 @@ describe('a scanned code', () => {
       sent = init.headers
       return hub.fetch(url, init)
     }
-    expect(await pairScanned(fetch, scanned)).toEqual({ ok: true, connection: { address: ADDRESS, token: TOKEN } })
+    expect(await pair(fetch, scanned)).toEqual({ ok: true, connection: { address: ADDRESS, token: TOKEN } })
     expect(sent).toEqual({ 'content-type': 'application/json' })
-    expect(await pairScanned(fetch, scanned)).toEqual({ ok: false, reason: CODE_USED })
+    expect(await pair(fetch, scanned)).toEqual({ ok: false, reason: CODE_USED })
   })
 
   test('says what went wrong', async () => {
@@ -58,7 +58,7 @@ describe('a scanned code', () => {
         new Response(body, { status })
     const scanned = { address: ADDRESS, code: 'x' }
     const reason = async (fetch: Fetch, ms?: number) => {
-      const got = await pairScanned(fetch, scanned, ms)
+      const got = await pair(fetch, scanned, ms)
       return got.ok ? 'paired' : got.reason
     }
     expect(await reason(answering(500, ''))).toContain('500')
@@ -70,6 +70,10 @@ describe('a scanned code', () => {
 })
 
 describe('an address and token typed in', () => {
+  const pairTyped = async (fetch: Fetch, connection: { address: string; token: string }) => {
+    const read = readTyped(connection)
+    return 'reason' in read ? { ok: false as const, reason: read.reason } : pair(fetch, read.found)
+  }
   const typed = (address: string, token = TOKEN) => pairTyped(testHub().fetch, { address, token })
   const paired = { ok: true as const, connection: { address: ADDRESS, token: TOKEN } }
 
@@ -85,6 +89,8 @@ describe('an address and token typed in', () => {
     expect(await typed(`${ADDRESS}/?token=${TOKEN}`, '')).toEqual(paired)
     const hub = testHub()
     expect(await pairTyped(hub.fetch, { address: `${ADDRESS}/?pair=${await mint(hub)}`, token: '' })).toEqual(paired)
+    // A link that has expired, with the right token under it.
+    expect(await typed(`${ADDRESS}/?pair=old`)).toEqual(paired)
   })
 
   test('nothing is asked with one of them missing, or over http', async () => {

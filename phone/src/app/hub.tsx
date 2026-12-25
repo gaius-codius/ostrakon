@@ -5,35 +5,32 @@ import { SPACE } from '../theme'
 import { Button } from '../ui/button'
 import { Connect } from '../ui/connect'
 import { Txt } from '../ui/text'
-import { useDisconnect } from '../ui/use-connect'
-import { useHub, useNotes } from '../ui/use-phone'
+import { hostOf, useDisconnect } from '../ui/use-connect'
+import { useHub, usePhone } from '../ui/use-phone'
 
 // The hub the phone is connected to, and the way to connect to one.
 export default function HubScreen() {
-  const { queued } = useNotes()
-  const { link, status } = useHub()
+  const { hub } = usePhone()
+  const { link, state } = useHub()
   const disconnect = useDisconnect()
-  const isWorking = (link.kind === 'paired' && !status.needsToken) || link.kind === 'locked'
-  const state = status.isOnline === false ? 'hub offline' : queued > 0 ? 'syncing' : status.isOnline ? 'synced' : 'connecting'
   return (
     <ScrollView contentInsetAdjustmentBehavior='automatic' contentContainerStyle={styles.page}>
       <Stack.Screen options={{ title: 'Hub' }} />
       {link.kind !== 'none' && (
         <View style={styles.now}>
           <Txt type='label' selectable>
-            {link.address.replace(/^https:\/\//, '')}
+            {hostOf(link.address)}
           </Txt>
-          <Txt colour='textSoft'>
-            {`${isWorking ? state : status.needsToken ? 'hub refused the token' : 'needs pairing again'}${queued > 0 ? ` · ${queued} queued` : ''}`}
-          </Txt>
-          {status.isOnline === false && status.problem !== '' && (
+          <Txt colour='textSoft'>{state.text}</Txt>
+          {state.detail !== '' && (
             <Txt type='meta' colour='dim'>
-              {status.problem}
+              {state.detail}
             </Txt>
           )}
         </View>
       )}
-      {!isWorking && <Connect />}
+      {link.kind === 'locked' && <Button label='Try again' onPress={hub.wake} />}
+      {state.needsPairing && <Connect />}
       {link.kind !== 'none' && <Button label='Disconnect' onPress={disconnect} />}
     </ScrollView>
   )

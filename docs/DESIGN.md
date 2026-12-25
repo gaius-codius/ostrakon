@@ -188,10 +188,10 @@ Strings the surfaces or the docs depend on, each checked word for word in every 
 <!-- check: copy -->
 | Text | Files | Use |
 |---|---|---|
-| `hub offline` | plugin/hooks/register.tsx, server/public/app.js, phone/src/app/index.tsx, docs/SPEC.md | the status while the hub can't be reached |
+| `hub offline` | plugin/hooks/register.tsx, server/public/app.js, phone/src/state.ts, docs/SPEC.md | the status while the hub can't be reached |
 | `out · ostrakon update` | plugin/src/update.ts, docs/SPEC.md, README.md | the footer's dim notice when a newer release is out: `0.10.0 out · ostrakon update` |
 | `restart to use` | plugin/src/update.ts, docs/SPEC.md, README.md | the footer's dim notice once the code on disk is newer than the session's |
-| `queued` | plugin/hooks/register.tsx, server/public/app.js, phone/src/app/index.tsx | changes not yet at the hub |
+| `queued` | plugin/hooks/register.tsx, server/public/app.js, phone/src/state.ts | changes not yet at the hub |
 | `edit kept as a new note` | plugin/src/ui/look.ts, docs/SPEC.md | the footer's status, beside the hub's refusal, after a newer copy replaced an edit the hub refused, which was saved as a new note |
 | `unfiled` | plugin/src/ui/pane.tsx, server/public/app.js, server/public/index.html, phone/src/list.ts | a note with no project |
 | `◆ from Claude` | plugin/src/ui/look.ts, docs/SPEC.md | the pane's legend while a `◆` row shows |
