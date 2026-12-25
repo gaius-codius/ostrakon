@@ -10,38 +10,44 @@ import { openDatabaseSync } from 'expo-sqlite'
 import { AppState, Platform } from 'react-native'
 
 import { type HubLink, openConnection, type Secrets } from './connection'
-import type { Db } from './db'
+import type { Value } from './db'
 import type { Fetch } from './hub'
-import { type Files, type Opened, openNotes } from './open'
+import { type Files, openNotes } from './open'
+import type { Store } from './store'
 
-// A folder of its own, so a damaged database and its -wal and -shm files move aside in one rename.
-// In the app's documents: in SQLite's usual place, Expo Go on Android won't let the app rename it.
-const folder = () => new Directory(Paths.document, 'ostrakon')
-
-const openDb = (): Db => {
-  // A connection of its own: a shared one stays with the old file after that's been moved aside.
-  const db = openDatabaseSync('notes.db', { useNewConnection: true }, folder().uri)
-  return {
-    exec: sql => db.execSync(sql),
-    run: (sql, ...values) => db.runSync(sql, values).changes,
-    all: <Row>(sql: string, ...values: (string | number | null)[]) => db.getAllSync<Row>(sql, values),
-    close: () => db.closeSync(),
-  }
-}
+// Folders in the app's documents, each with a database and its -wal and -shm files, so they move in
+// one rename. In SQLite's usual place, Expo Go on Android won't let the app rename them.
+const folder = (name: string) => new Directory(Paths.document, name)
 
 const files: Files = {
-  open: openDb,
-  setAside: () => folder().rename(`ostrakon-damaged-${Date.now()}`),
+  exists: name => folder(name).exists,
+  open: name => {
+    // A connection of its own: a shared one stays with the old file after that's been moved.
+    const db = openDatabaseSync('notes.db', { useNewConnection: true }, folder(name).uri)
+    return {
+      exec: sql => db.execSync(sql),
+      run: (sql, ...values) => db.runSync(sql, values).changes,
+      all: <Row>(sql: string, ...values: Value[]) => db.getAllSync<Row>(sql, values),
+      close: () => db.closeSync(),
+    }
+  },
+  rename: (from, to) => {
+    folder(from).rename(to)
+    // Before Android 8, a folder with something in it stays where it was, and nothing says so.
+    if (folder(from).exists) throw new Error(`couldn't move ${from}`)
+  },
+  remove: name => folder(name).delete(),
 }
 
 const KEY = 'hub'
+// Never in a backup or on another device, and readable only while the phone is unlocked.
+const KEPT = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
 const secrets: Secrets = {
   get: () => SecureStore.getItem(KEY),
-  // Never in a backup or on another device, and readable only while the phone is unlocked.
-  set: value => SecureStore.setItem(KEY, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
+  set: value => SecureStore.setItem(KEY, value, KEPT),
   // Emptied rather than deleted, which can only be done later, when it might take the next token.
   clear: () => {
-    if (SecureStore.getItem(KEY)) SecureStore.setItem(KEY, '')
+    if (SecureStore.getItem(KEY)) SecureStore.setItem(KEY, '', KEPT)
   },
 }
 
@@ -56,20 +62,20 @@ const random = (n: number) => {
   return Uint8Array.from(bytes.slice(0, n))
 }
 
-export type Phone = Opened & { hub: HubLink }
+export type Phone = { store: Store; hub: HubLink }
 
 let phone: Phone | undefined
 
 // The notes and their hub, opened once for as long as the app runs. Throws when the database can't
-// be opened (a full disk, or one from a newer app); nothing has been changed then, so it can be asked again.
+// be opened (a full disk, or one from a newer app); nothing is lost by that, and it can be asked again.
 export const openPhone = (): Phone => {
   if (phone) return phone
-  const opened = openNotes(files, {
+  const store = openNotes(files, {
     origin: Platform.OS === 'ios' ? 'iphone' : 'android',
     app: Constants.expoConfig?.version ?? 'unknown',
     random,
   })
-  const hub = openConnection(opened.store, secrets, fetch as unknown as Fetch, { isHttpAllowed: __DEV__ })
+  const hub = openConnection(store, secrets, fetch as unknown as Fetch, { isHttpAllowed: __DEV__ })
   const follow = (state: string | null | undefined) => {
     if (state === 'active') hub.wake()
     // `inactive` is iOS passing through (a call, the app switcher), often back to active.
@@ -77,6 +83,6 @@ export const openPhone = (): Phone => {
   }
   AppState.addEventListener('change', follow)
   follow(AppState.currentState)
-  phone = { ...opened, hub }
+  phone = { store, hub }
   return phone
 }

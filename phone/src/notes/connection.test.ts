@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import { BAD_ADDRESS, hubAddress, type HubLink, openConnection, type Secrets } from './connection'
+import { BAD_ADDRESS, hubAddress, type HubLink, NO_TOKEN, openConnection, type Secrets } from './connection'
 import type { Fetch } from './hub'
 import { ADDRESS, memoryStore, noteOf, testHub, TOKEN, until } from './testing'
 
@@ -109,6 +109,14 @@ describe('the token', () => {
     expect(link.connect({ address: `${ADDRESS}/`, token: ` ${TOKEN}\n` })).toEqual({ ok: true })
     await until(() => store.snapshot().queued === 0)
     expect(hub.hub().changes(0).notes).toHaveLength(1)
+  })
+
+  test('left empty changes nothing', () => {
+    const { safe, link } = start()
+    link.connect({ address: ADDRESS, token: TOKEN })
+    const { kept } = safe.state
+    expect(link.connect({ address: ADDRESS, token: ' ' })).toEqual({ ok: false, reason: NO_TOKEN })
+    expect([safe.state.kept, link.link().kind]).toEqual([kept, 'paired'])
   })
 
   test('that cannot be kept leaves the old hub connected', async () => {

@@ -400,7 +400,7 @@ A machine that stays on, with Bun installed, systemd (for the unit in `server/`)
 ### 9.2 Service (`server/`)
 - **Runtime:** Bun, `server/hub.ts` (with `server/requests.ts` for filing), and `bun:sqlite` (table `notes(id PRIMARY KEY, doc TEXT, updated TEXT, origin TEXT, seq INTEGER)`, and `requests` for filing; `seq` is a server-assigned, monotonic change counter used as the pull cursor, shared by both).
 - **API:**
-  - `GET /api/changes?since=<seq>&wait=25`: long poll. Returns `{ notes, cursor }`.
+  - `GET /api/changes?since=<seq>&wait=25`: long poll. Returns `{ notes, cursor }`, at most 500 notes, or `limit=<n>` for fewer (a phone on a slow connection).
   - `POST /api/notes`: a batch upsert. The server applies §6.3 per note and returns the winners.
   - `GET /api/projects`: known projects, for the phone's picker.
   - `POST /api/jot`: `{ text, project?, source? }` makes one note; what an iOS Shortcut, `curl` or another sender (a Slack bot) sends. Without `source` it's the phone's (`by: phone`, `origin: iphone`); with one it's yours (`by: you`) and `origin` is the source, a short name (letters, digits, `.`, `_`, `-`; at most 64). A project is matched by key or name; an unknown one leaves the note unfiled.
@@ -514,15 +514,17 @@ The app keeps its own copy of the hub's notes and syncs it over the API in §9.2
 
 - **Saved** means the outbox row has committed. When the database can't be written, nothing of the change is kept and the app says so. A new note and the end of its draft are one transaction.
 - **What's shown** is the merge winner (§6.3, `plugin/src/merge.ts`) of the outbox copy and the hub's.
-- **Sending:** at most 200 notes or 256 KB at a time, oldest first. A row leaves the outbox only when the answer names that note with a copy that is this one or beats it, and only while the row is still the revision that was sent. Any other answer (a Wi-Fi login page, a proxy's error, a 5xx) changes nothing and is tried again after 1 s, doubling to 30 s.
+- **Sending:** at most 200 notes or 256 KB at a time, oldest first. A row leaves the outbox only when the answer names that note with a copy that is this one or beats it, and only while the row is still the revision that was sent. Any other answer (a Wi-Fi login page, a proxy's error, a 5xx) changes nothing and is tried again after 1 s, doubling to 30 s. A note answered with an error of its own waits behind the others from then on.
+- **A copy this app can't read** (from a newer ostrakon) answers for a note when it has text and is as new as the one sent. The phone keeps showing its own text, and doesn't change that note until the app can read it.
+- **Editing:** `change` takes the note as it was when the person started typing. If its text has changed since, what they typed becomes a new note.
 - **Refusals:** a note in `rejected` moves to `refused` in one transaction. A request turned down whole (a 400 with the hub's reason, or a 413) is split until one note is left, and that one is refused. Each refusal is kept, two of the same note included. Retrying one whose note has other text by now makes a new note, so neither text replaces the other.
-- **Pulling:** a long poll while the app is in front, none in the background. A page and its cursor are one transaction, and a page asked for with a cursor that no longer stands isn't taken.
+- **Pulling:** a long poll while the app is in front, none in the background. A page and its cursor are one transaction, and a page asked for with a cursor that no longer stands isn't taken. After an answer that didn't arrive in time, half as many notes are asked for.
 - **Another run of the hub:** everything is pulled again from 0. The copies the phone had stay on screen meanwhile, also if the app is killed halfway. At the end (a pull that leads nowhere further), a note the hub didn't send, or sent an older copy of, is one it lost, and goes back through the outbox as it was.
-- **Away for over 60 days:** the hub may have dropped deletions by then (§6.3), so everything is pulled again too, and what the hub no longer has is dropped instead of sent back.
+- **Away for over 60 days:** the hub may have dropped deletions by then (§6.3), so everything is pulled again too, and what the hub no longer has is dropped instead of sent back, unless the hub's cursor is behind where it was: then it lost them.
 - **A new release of the app** pulls everything again, since the last one may have skipped notes in a format it couldn't read.
 - **The token** is in the phone's secure storage, readable only while unlocked and never in a backup, together with the address it's for. It's used only while that address is the database's, so a kill between the two writes never shows it to another hub. With no address in the database (a new install; iOS keeps a deleted app's token) it's removed. No redirect is followed.
 - **Changing hubs:** a new token for the same address keeps everything. Another address, or disconnecting, drops the notes, and asks first when some are only on this phone; those are then dropped too, never sent to the next hub. Notes written before the first hub go to it.
-- **A damaged database** is moved aside, never deleted, and the unsent and refused notes that can still be read go into the new one.
+- **A damaged database** is moved aside, never deleted. The unsent and refused notes that can still be read go into a new one first, so being killed or a full disk on the way loses nothing more. What happened stays in the new one until the person has been told.
 - **Tests** run in Bun against the hub's own code. `phone.ts`, the only file that touches the phone's libraries, is checked on a phone.
 
 ## 10. Resting state: Pocket (band above the prompt)

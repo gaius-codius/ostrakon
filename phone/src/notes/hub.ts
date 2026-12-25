@@ -21,6 +21,8 @@ export type Fetch = (
 export type Connection = { address: string; token: string }
 
 export const ASK_MS = 20_000
+// Notes in one answer: the hub's own limit.
+export const MOST_NOTES = 500
 const MAX_REASON = 200
 
 const sayWhy = (text: string) => {
@@ -74,10 +76,16 @@ export const hubClient = (fetch: Fetch, { address, token }: Connection, askMs = 
   }
 
   return {
-    pull: async (since: number, waitS: number, signal?: AbortSignal): Promise<Page> => {
+    // `patience`: how many times the usual time to allow, for a hub from before `limit`.
+    pull: async (
+      since: number,
+      waitS: number,
+      { limit = MOST_NOTES, patience = 1, signal }: { limit?: number; patience?: number; signal?: AbortSignal } = {},
+    ): Promise<Page> => {
       let notes: Note[] = []
-      const body = await ask(waitS * 1000 + askMs, signal, async through => {
-        notes = (await hubAdapter(through, address, token).pull(String(since), waitS)).notes
+      const body = await ask(waitS * 1000 + askMs * patience, signal, async through => {
+        const limited: typeof through = (url, init) => through(limit < MOST_NOTES ? `${url}&limit=${limit}` : url, init)
+        notes = (await hubAdapter(limited, address, token).pull(String(since), waitS)).notes
       })
       const { cursor } = body
       if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0) throw new Trouble("that address didn't answer as a hub")
@@ -88,7 +96,13 @@ export const hubClient = (fetch: Fetch, { address, token }: Connection, askMs = 
       const body = await ask(askMs, undefined, async through => {
         answer = await hubAdapter(through, address, token).push([...sent])
       })
-      return { run: String(body.hub), notes: answer.notes, unread: unreadOf(body, answer.notes), rejected: answer.rejected ?? [] }
+      // One this app can't read answers for a note only when it holds text and is as new as what was sent.
+      const stamps = new Map(sent.map(note => [note.id, note.updated]))
+      const isWinner = (id: string) =>
+        (body.notes as ({ id?: unknown; text?: unknown; updated?: unknown } | null)[]).some(
+          raw => raw?.id === id && typeof raw.text === 'string' && typeof raw.updated === 'string' && raw.updated >= (stamps.get(id) ?? ''),
+        )
+      return { run: String(body.hub), notes: answer.notes, unread: unreadOf(body, answer.notes).filter(isWinner), rejected: answer.rejected ?? [] }
     },
   }
 }

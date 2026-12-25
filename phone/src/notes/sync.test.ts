@@ -200,6 +200,77 @@ describe('asking', () => {
   })
 })
 
+describe('an answer this app cannot read', () => {
+  const answering = async (raw: Record<string, unknown>) => {
+    const { hub, store, sync } = start()
+    const kept = store.write('mine', null)
+    if (!kept.ok) throw new Error(kept.reason)
+    let posts = 0
+    hub.meddle(async (request, get) => {
+      if (request.method !== 'POST') return get()
+      posts += 1
+      return new Response(JSON.stringify({ hub: 'x', cursor: 1, notes: [{ ...kept.note, ...raw, status: 'from-the-future' }] }))
+    })
+    sync.wake()
+    await until(() => posts > 1 || store.snapshot().queued === 0)
+    return store
+  }
+
+  test('counts when it is as new as what was sent', async () => {
+    const store = await answering({})
+    expect([store.snapshot().queued, texts(store)]).toEqual([0, ['mine']])
+  })
+
+  test.each([[{ text: undefined }], [{ updated: undefined }], [{ updated: '2000-01-01T00:00:00.000Z' }]])('not with %j', async raw => {
+    const store = await answering(raw)
+    expect([store.snapshot().queued, texts(store)]).toEqual([1, ['mine']])
+  })
+})
+
+describe('a poor connection', () => {
+  test('a page too large to arrive in time is asked for in smaller ones', async () => {
+    const { hub, store, sync } = start({ askMs: 40 })
+    hub.hub().push(Array.from({ length: 300 }, () => noteOf()))
+    // A millisecond a note.
+    hub.meddle(async (_, get) => {
+      const text = await (await get()).text()
+      await Bun.sleep((JSON.parse(text) as { notes: unknown[] }).notes.length)
+      return new Response(text)
+    })
+    sync.wake()
+    await until(() => store.snapshot().notes.size === 300 && !store.isRebuilding(), 8000)
+  }, 10_000)
+
+  test('one note that never gets through does not hold up the others', async () => {
+    const { hub, store, sync } = start()
+    for (let i = 0; i < 6; i++) store.write(i === 0 ? 'blocked' : `note ${i}`, null)
+    hub.meddle(async (request, get) =>
+      request.method === 'POST' && (await request.clone().text()).includes('blocked') ? new Response('Forbidden', { status: 403 }) : get(),
+    )
+    sync.wake()
+    await until(() => atHub(hub).length === 5)
+    expect(store.unsent(10, 1e6).map(({ note }) => note.text)).toEqual(['blocked'])
+    expect(store.snapshot().refused).toEqual([])
+  })
+
+  test('a screen that throws does not stop the sync', async () => {
+    const { hub, store, sync } = start()
+    const { error } = console
+    console.error = () => {}
+    try {
+      sync.subscribe(() => {
+        throw new Error('drawing failed')
+      })
+      sync.wake()
+      await until(() => sync.status().isOnline === true)
+      hub.hub().push([noteOf({ text: 'later' })])
+      await until(() => texts(store).includes('later'))
+    } finally {
+      console.error = error
+    }
+  })
+})
+
 describe('what the hub refuses', () => {
   test('one note is refused with the reason, and the rest go', async () => {
     const { hub, store, sync } = start()

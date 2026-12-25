@@ -4,6 +4,7 @@
 // asks to be paired again rather than show one hub's token to another.
 
 import { type Connection, type Fetch, hubClient } from './hub'
+import { openListeners } from './listeners'
 import type { Store } from './store'
 import { openSync, type Pace, type Sync, type SyncStatus } from './sync'
 
@@ -17,6 +18,7 @@ export type Link = { kind: 'none' } | { kind: 'unpaired' | 'locked' | 'paired'; 
 // `unsent`: how many notes only this phone has, which would go. Nothing was changed.
 export type Moved = { ok: true } | { ok: false; unsent: number } | { ok: false; reason: string }
 
+export const NO_TOKEN = 'The hub needs its token'
 export const BAD_ADDRESS = 'The hub needs an address that starts with https://'
 const CANT_KEEP = "Can't save on this phone; nothing was changed"
 
@@ -59,10 +61,7 @@ export const openConnection = (
   let sync: Sync | undefined
   let link: Link = { kind: 'none' }
   let isAwake = false
-  const listeners = new Set<() => void>()
-  const say = () => {
-    for (const listener of listeners) listener()
-  }
+  const listeners = openListeners()
 
   const stop = () => {
     sync?.stop()
@@ -82,32 +81,29 @@ export const openConnection = (
         if (kept?.address === address) {
           link = { kind: 'paired', address }
           sync = openSync(store, hubClient(fetch, kept), pace)
-          sync.subscribe(say)
+          sync.subscribe(listeners.tell)
           if (isAwake) sync.wake()
         } else link = { kind: 'unpaired', address }
       } catch {
         link = { kind: 'locked', address }
       }
     }
-    say()
+    listeners.tell()
   }
   load()
 
   return {
     link: () => link,
     status: () => sync?.status() ?? NOT_SYNCING,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
+    subscribe: listeners.add,
 
     // Connects to a hub, or gives the one it has a new token, which keeps everything. Another hub
     // takes the place of this one: with notes only this phone has, only when `isDiscarding`.
-    connect: ({ address: typed, token }: Connection, isDiscarding = false): Moved => {
+    connect: ({ address: typed, token: typedToken }: Connection, isDiscarding = false): Moved => {
       const address = hubAddress(typed, isHttpAllowed)
       if (address === null) return { ok: false, reason: BAD_ADDRESS }
+      const token = typedToken.trim()
+      if (token === '') return { ok: false, reason: NO_TOKEN }
       const from = store.address()
       const unsent = from === null || from === address ? 0 : store.onlyHere()
       if (unsent > 0 && !isDiscarding) return { ok: false, unsent }
@@ -117,7 +113,7 @@ export const openConnection = (
         before = secrets.get()
       } catch {}
       try {
-        secrets.set(JSON.stringify({ address, token: token.trim() } satisfies Connection))
+        secrets.set(JSON.stringify({ address, token } satisfies Connection))
         store.moveTo(address, isDiscarding)
       } catch {
         const kept = before

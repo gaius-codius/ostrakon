@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { closeSync, existsSync, openSync as openFile, writeSync } from 'node:fs'
+import { closeSync, openSync as openFile, readdirSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { toNote } from '../../../server/hub'
 import type { Db } from './db'
-import { openNotes } from './open'
-import { CANT_SAVE, GONE, NewerDatabase, openStore, type Store, TOO_LONG } from './store'
+import { type Files, MAIN, openNotes, RECOVERED } from './open'
+import { CANT_SAVE, GONE, NEEDS_UPDATE, NewerDatabase, openStore, type Store, TOO_LONG } from './store'
 import { bunDb, clock, DAY, filesIn, memoryStore, NOW, noteOf, options, tempDir } from './testing'
 
 const RUN = 'run-1'
@@ -53,10 +53,10 @@ const failing = (db: Db) => {
 describe('writing', () => {
   test('a note is there after the app is opened again, with its project', () => {
     const files = filesIn(tempDir())
-    const first = openStore(files.open(), options())
+    const first = openStore(files.open(MAIN), options())
     first.write('  check the cache \n', CC)
     first.close()
-    const { notes, queued } = openStore(files.open(), options()).snapshot()
+    const { notes, queued } = openStore(files.open(MAIN), options()).snapshot()
     expect([...notes.values()]).toMatchObject([
       { isQueued: true, note: { text: 'check the cache', project: CC, by: 'phone', origin: 'iphone', status: 'open' } },
     ])
@@ -147,6 +147,18 @@ describe('changing', () => {
     expect(store.change('01NOTHERE', { text: 'x' })).toEqual({ ok: false, reason: GONE })
   })
 
+  test('text that changed while the person was typing is not replaced by what they typed', () => {
+    const store = memoryStore()
+    const shown = noteOf({ text: 'v1', project: CC })
+    pullAll(store, [shown])
+    store.pulled(10, page([{ ...shown, text: 'v2', updated: new Date(NOW + DAY).toISOString() }], 11))
+    expect(store.change(shown.id, { text: 'v1 and more' }, shown)).toMatchObject({ ok: true, note: { project: CC } })
+    expect(texts(store).sort()).toEqual(['v1 and more', 'v2'])
+    // Unchanged since, it's the same note.
+    const now = store.snapshot().notes.get(shown.id)?.note
+    expect(store.change(shown.id, { text: 'v3' }, now)).toMatchObject({ ok: true, note: { id: shown.id } })
+  })
+
   test('a note the hub holds over the cap may shrink, and can be archived, but not grow', () => {
     const store = memoryStore()
     const note = noteOf({ text: 'x'.repeat(70_000) })
@@ -198,12 +210,23 @@ describe("the hub's answer to a push", () => {
     expect(store.snapshot().queued).toBe(0)
   })
 
-  test("one this app can't read still answers", () => {
+  test("one merged into a copy this app can't read stays as it was sent, and isn't changed over it", () => {
     const store = memoryStore()
     const note = written(store, 'one')
     expect(store.settle(store.unsent(10, 1e6), { ...answer([]), unread: [note.id] })).toBe(1)
     expect(store.snapshot().queued).toBe(0)
+    expect(texts(store)).toEqual(['one'])
+    expect(store.change(note.id, { status: 'archived' })).toEqual({ ok: false, reason: NEEDS_UPDATE })
+    // Once the hub sends one it can read, it can be changed again.
+    store.pulled(0, page([{ ...note, text: 'read', updated: new Date(Date.now() + DAY).toISOString() }], 4))
+    expect(store.change(note.id, { status: 'archived' }).ok).toBe(true)
   })
+})
+
+test('a batch is measured in bytes, not characters', () => {
+  const store = memoryStore()
+  for (let i = 0; i < 3; i++) written(store, '✓'.repeat(1000))
+  expect(store.unsent(10, 5000)).toHaveLength(1)
 })
 
 describe('refusals', () => {
@@ -342,12 +365,12 @@ describe('another run of the hub', () => {
 
   test('the notes stay on screen until everything is pulled again, also when the app is killed halfway', () => {
     const files = filesIn(tempDir())
-    let store = openStore(files.open(), options())
+    let store = openStore(files.open(MAIN), options())
     pullAll(store, [a, b, c])
     // The first answer from the new run was asked for with the old cursor: none of it is taken.
     expect(store.pulled(10, page([], 2, 'run-2'))).toBe(false)
     store.pulled(0, page([a], 1, 'run-2'))
-    store = openStore(files.open(), options())
+    store = openStore(files.open(MAIN), options())
     expect(texts(store).sort()).toEqual(['a', 'b', 'c'])
     expect(store.isRebuilding()).toBe(true)
     store.pulled(1, page([b, c], 3, 'run-2'))
@@ -378,6 +401,38 @@ describe('another run of the hub', () => {
     expect(store.snapshot().queued).toBe(0)
   })
 
+  test('unless the hub is behind where it was: then it lost them', () => {
+    const time = clock()
+    const store = memoryStore({ now: time.now })
+    pullAll(store, [a, b])
+    time.pass(61 * DAY)
+    store.catchUp()
+    store.pulled(0, page([a], 1, 'run-2'))
+    store.pulled(1, page([], 1, 'run-2'))
+    expect(queued(store)).toEqual(['b'])
+  })
+
+  test('a hub restored before the phone ever had everything gets back what it had taken', () => {
+    const store = memoryStore()
+    store.pulled(0, page([a], 1))
+    const note = written(store, 'said saved')
+    store.settle(store.unsent(10, 1e6), answer([note]))
+    store.pulled(1, page([], 0, 'run-2'))
+    store.pulled(0, page([], 0, 'run-2'))
+    expect(queued(store).sort()).toEqual(['a', 'said saved'])
+  })
+
+  test('a clock that was ahead and is set back does not hide a long absence', () => {
+    const time = clock(NOW + 365 * DAY)
+    const store = memoryStore({ now: time.now })
+    pullAll(store, [a])
+    time.pass(-365 * DAY)
+    store.pulled(10, page([], 10))
+    time.pass(90 * DAY)
+    store.catchUp()
+    expect(store.isRebuilding()).toBe(true)
+  })
+
   test('changes waiting to be sent stay', () => {
     const store = memoryStore()
     pullAll(store, [a])
@@ -398,9 +453,9 @@ describe('another run of the hub', () => {
 
   test('a new release of the app pulls everything again', () => {
     const files = filesIn(tempDir())
-    pullAll(openStore(files.open(), options()), [a])
-    expect(openStore(files.open(), options()).cursor()).toBe(10)
-    const newer = openStore(files.open(), options({ app: '0.2.0' }))
+    pullAll(openStore(files.open(MAIN), options()), [a])
+    expect(openStore(files.open(MAIN), options()).cursor()).toBe(10)
+    const newer = openStore(files.open(MAIN), options({ app: '0.2.0' }))
     expect(newer.cursor()).toBe(0)
     pullAll(newer, [a])
     expect(newer.snapshot()).toMatchObject({ queued: 0 })
@@ -440,54 +495,116 @@ describe('opening', () => {
   const filled = (count: number) => {
     const dir = tempDir()
     const files = filesIn(dir)
-    const { store } = openNotes(files, options())
+    const store = openNotes(files, options())
     store.moveTo('https://a')
-    pullAll(store, [noteOf({ text: 'at the hub' })])
+    const note = noteOf({ text: 'at the hub' })
+    pullAll(store, [note])
+    store.change(note.id, { text: 'refused edit' })
+    store.settle(store.unsent(1, 1e6), answer([], [{ id: note.id, reason: 'too long' }]))
+    store.change(note.id, { text: 'later edit' })
     for (let i = 0; i < count; i++) written(store, `unsent ${i} ${'x'.repeat(2000)}`)
     store.close()
-    return { dir, files }
+    return { dir, files, note }
   }
+  const asides = (dir: string) => readdirSync(dir).filter(name => name.startsWith('ostrakon-damaged-'))
+  // Past the first pages, which hold the tables' roots.
+  const spoilOnePage = (files: { path: string }) => spoil(files.path, Bun.file(files.path).size - 4096 * 6, 4096)
+
+  test('a commit is on the disk when it returns', () => {
+    const { files } = filled(1)
+    const db = files.open(MAIN)
+    openStore(db, options())
+    expect(db.all('PRAGMA synchronous')).toEqual([{ synchronous: 2 }])
+    expect(db.all('PRAGMA journal_mode')).toEqual([{ journal_mode: 'wal' }])
+    expect(db.all('PRAGMA fullfsync')).toEqual([{ fullfsync: 1 }])
+  })
 
   test('a file that is not a database is set aside, not deleted', () => {
     const { dir, files } = filled(1)
     spoil(files.path, 0, 100)
-    const { store, damage } = openNotes(files, options())
-    expect(damage).toEqual({ kept: 0, isWhole: false })
-    expect(existsSync(join(dir, 'ostrakon-damaged', 'notes.db'))).toBe(true)
+    const store = openNotes(files, options())
+    expect(store.damage()).toEqual({ kept: 0, isWhole: false })
+    expect(asides(dir)).toHaveLength(1)
     expect(store.write('works again', null).ok).toBe(true)
     store.close()
-    expect(openNotes(files, options()).damage).toBeNull()
+    // Said until the person has seen it.
+    const again = openNotes(files, options())
+    expect(again.damage()).not.toBeNull()
+    again.forgetDamage()
+    expect(again.damage()).toBeNull()
+    expect(asides(dir)).toHaveLength(1)
   })
 
-  test('what only this phone had is read out of a damaged file', () => {
+  test('what only this phone had is read out of a damaged file, refusals with what they were made against', () => {
     const { files } = filled(40)
-    // Past the first pages, which hold the tables' roots.
-    spoil(files.path, Bun.file(files.path).size - 4096 * 6, 4096)
-    const { store, damage } = openNotes(files, options())
-    expect(damage?.kept).toBeGreaterThan(20)
-    expect(store.snapshot().queued).toBe(damage?.kept ?? -1)
+    spoilOnePage(files)
+    const store = openNotes(files, options())
+    const { queued, refused } = store.snapshot()
+    expect(queued).toBeGreaterThan(20)
+    expect(refused).toMatchObject([{ note: { text: 'refused edit' }, base: { text: 'at the hub' } }])
+    expect(store.damage()).toEqual({ kept: queued + 1, isWhole: false })
     expect(store.address()).toBe('https://a')
+    store.retry(refused[0]?.key ?? -1)
+    expect(texts(store)).toContain('later edit')
+    expect(texts(store)).toContain('refused edit')
+  })
+
+  // Every step of a recovery in turn: the disk fills or the app is killed there, and it's opened again.
+  test.each([0, 1, 2, 3, 4, 5])('stopped at step %d of a recovery, nothing more is lost', at => {
+    const { files } = filled(40)
+    spoilOnePage(files)
+    let step = 0
+    const stopping = <T>(work: () => T) => {
+      if (step++ === at) throw new Error('database or disk is full')
+      return work()
+    }
+    const broken: Files = {
+      ...files,
+      open: name => {
+        const db = files.open(name)
+        return name === MAIN
+          ? db
+          : {
+              ...db,
+              exec: sql => (sql === 'COMMIT' ? stopping(() => db.exec(sql)) : db.exec(sql)),
+            }
+      },
+      rename: (from, to) => stopping(() => files.rename(from, to)),
+    }
+    let isDone = false
+    try {
+      openNotes(broken, options()).close()
+      isDone = true
+    } catch (error) {
+      expect(String(error)).toContain('full')
+    }
+    expect(isDone).toBe(step <= at)
+    const store = openNotes(files, options())
+    expect(store.snapshot().queued).toBeGreaterThan(20)
+    expect(store.snapshot().refused).toHaveLength(1)
+    expect(store.damage()?.kept).toBe(store.snapshot().queued + 1)
+    expect(files.exists(RECOVERED)).toBe(false)
   })
 
   test('a database from a newer app is left alone', () => {
     const { dir, files } = filled(1)
-    const db = files.open()
+    const db = files.open(MAIN)
     db.exec('PRAGMA user_version = 99')
     db.close()
     expect(() => openNotes(files, options())).toThrow(NewerDatabase)
-    expect(existsSync(join(dir, 'ostrakon-damaged'))).toBe(false)
+    expect(asides(dir)).toEqual([])
   })
 
   test('a disk error is not damage', () => {
     const { dir, files } = filled(1)
     const broken = () => ({
-      ...files.open(),
+      ...files.open(MAIN),
       all: () => {
         throw new Error('disk I/O error')
       },
     })
     expect(() => openNotes({ ...files, open: broken }, options())).toThrow('disk I/O error')
-    expect(existsSync(join(dir, 'ostrakon-damaged'))).toBe(false)
+    expect(asides(dir)).toEqual([])
   })
 })
 
@@ -506,8 +623,8 @@ describe('killed while saving', () => {
       await Bun.sleep(20 + i * 17)
       child.kill('SIGKILL')
       await Promise.all([child.exited, reading])
-      const { store, damage } = openNotes(filesIn(dir), options())
-      expect(damage).toBeNull()
+      const store = openNotes(filesIn(dir), options())
+      expect(store.damage()).toBeNull()
       const saved = said.split('\n').slice(0, -1)
       expect(saved.length).toBeGreaterThan(0)
       const kept = new Set(texts(store))

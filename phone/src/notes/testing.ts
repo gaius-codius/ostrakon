@@ -1,6 +1,6 @@
 // What the tests stand in for the phone with: a database in Bun, and the hub's own code.
 import { Database } from 'bun:sqlite'
-import { mkdirSync, mkdtempSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,7 +8,7 @@ import type { Note } from '../../../plugin/types'
 import { type Hub, handler, openHub } from '../../../server/hub'
 import type { Db } from './db'
 import type { Fetch } from './hub'
-import type { Files } from './open'
+import { type Files, MAIN } from './open'
 import { openStore, type StoreOptions } from './store'
 
 export const TOKEN = 'made-up-token'
@@ -30,17 +30,16 @@ export const bunDb = (path: string): Db => {
   }
 }
 
-export const filesIn = (dir: string): Files & { path: string } => {
-  const folder = join(dir, 'ostrakon')
-  return {
-    path: join(folder, 'notes.db'),
-    open: () => {
-      mkdirSync(folder, { recursive: true })
-      return bunDb(join(folder, 'notes.db'))
-    },
-    setAside: () => renameSync(folder, join(dir, 'ostrakon-damaged')),
-  }
-}
+export const filesIn = (dir: string): Files & { path: string } => ({
+  path: join(dir, MAIN, 'notes.db'),
+  exists: name => existsSync(join(dir, name)),
+  open: name => {
+    mkdirSync(join(dir, name), { recursive: true })
+    return bunDb(join(dir, name, 'notes.db'))
+  },
+  rename: (from, to) => renameSync(join(dir, from), join(dir, to)),
+  remove: name => rmSync(join(dir, name), { recursive: true }),
+})
 
 export const options = (more: Partial<StoreOptions> = {}): StoreOptions => ({
   origin: 'iphone',

@@ -2,7 +2,8 @@
 // for what changes elsewhere. Every answer goes to the store in one step, and what couldn't be sent
 // stays in the outbox, so it can be stopped or killed anywhere and picks up from there.
 
-import { type HubClient, Trouble, TurnedDown, Unauthorized } from './hub'
+import { type HubClient, MOST_NOTES, Trouble, TurnedDown, Unauthorized } from './hub'
+import { openListeners } from './listeners'
 import { CANT_SAVE, type Store, StorageError } from './store'
 
 const WAIT_S = 25
@@ -18,12 +19,12 @@ export type SyncStatus = { isOnline: boolean | null; needsToken: boolean; proble
 
 export const openSync = (store: Store, hub: HubClient, { first, most }: Pace = { first: 1000, most: 30_000 }) => {
   let status: SyncStatus = { isOnline: null, needsToken: false, problem: '' }
-  const listeners = new Set<() => void>()
+  const listeners = openListeners()
   const say = (next: Partial<SyncStatus>) => {
     const now = { ...status, ...next }
     if (now.isOnline === status.isOnline && now.needsToken === status.needsToken && now.problem === status.problem) return
     status = now
-    for (const listener of listeners) listener()
+    listeners.tell()
   }
 
   let isStopped = false
@@ -61,6 +62,8 @@ export const openSync = (store: Store, hub: HubClient, { first, most }: Pace = {
           if (store.settle(batch, answer) === 0) throw new Trouble('the hub answered without the notes it was sent')
         } catch (error) {
           if (isStopped) return
+          // One that's answered with an error of its own waits behind the others from now on.
+          if (error instanceof Trouble && batch.length === 1 && batch[0]) store.stepAside(batch[0])
           if (!(error instanceof TurnedDown)) throw error
           // Which note it was about isn't said, so fewer are sent until there's only one it can be.
           if (batch.length === 1 && batch[0]) store.refuse(batch[0], error.message)
@@ -100,15 +103,18 @@ export const openSync = (store: Store, hub: HubClient, { first, most }: Pace = {
     // The first answer comes at once, to know that the hub is there.
     let wait = 0
     let misses = 0
+    // Notes per answer: fewer after each miss, for a connection too slow for a whole page.
+    let limit = MOST_NOTES
     while (!isOver()) {
       try {
         store.catchUp()
         const since = store.cursor()
         const asked = Date.now()
-        const page = await hub.pull(since, store.isRebuilding() ? 0 : wait, mine.signal)
+        const page = await hub.pull(since, store.isRebuilding() ? 0 : wait, { limit, patience: Math.min(4, 2 ** misses), signal: mine.signal })
         if (isOver()) return
         const isTaken = store.pulled(since, page)
         misses = 0
+        limit = Math.min(MOST_NOTES, limit * 2)
         say({ isOnline: true, problem: '' })
         push()
         // An answer that should have waited and didn't: something between is cutting it short.
@@ -120,6 +126,7 @@ export const openSync = (store: Store, hub: HubClient, { first, most }: Pace = {
         if (isOver()) return
         await sleep(backoff(misses))
         misses += 1
+        limit = Math.max(1, Math.floor(limit / 2))
         wait = 0
       }
     }
@@ -132,12 +139,7 @@ export const openSync = (store: Store, hub: HubClient, { first, most }: Pace = {
 
   return {
     status: () => status,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
+    subscribe: listeners.add,
     // The app is in front: try everything now, whatever failed before.
     wake: () => {
       if (isStopped) return

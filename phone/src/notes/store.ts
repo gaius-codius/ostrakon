@@ -4,19 +4,21 @@
 // one. Which of two copies wins is always merge.ts, never SQL.
 
 import type { Note, NoteProject } from '../../../plugin/types'
-import { isTooLong } from '../../../plugin/src/cap'
+import { bytesOf, isTooLong } from '../../../plugin/src/cap'
 import { compareNotes, isPurgeable, nextStamp, PURGE_AFTER_MS, winner } from '../../../plugin/src/merge'
 import { ulid } from '../../../plugin/src/ulid'
 import type { Db } from './db'
+import { openListeners } from './listeners'
 
 export const CANT_SAVE = "Can't save on this phone (storage full or blocked)"
 export const TOO_LONG = 'Too long: a note holds at most 64 KB'
 export const GONE = 'This note is no longer there'
+export const NEEDS_UPDATE = 'This note was changed by a newer ostrakon. Update the app to change it.'
 
 // Each entry takes the database from its index to the next version. Add to the end; never change one
 // that has shipped.
 const VERSIONS = [
-  `CREATE TABLE notes (id TEXT PRIMARY KEY, doc TEXT NOT NULL, pass INTEGER NOT NULL);
+  `CREATE TABLE notes (id TEXT PRIMARY KEY, doc TEXT NOT NULL, pass INTEGER NOT NULL, newer INTEGER NOT NULL DEFAULT 0);
    CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, doc TEXT NOT NULL);
    CREATE TABLE refused (key INTEGER PRIMARY KEY AUTOINCREMENT, doc TEXT NOT NULL, reason TEXT NOT NULL, base TEXT);
    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
@@ -39,9 +41,13 @@ export type Snapshot = { notes: ReadonlyMap<string, Shown>; refused: readonly Re
 export type Kept = { ok: true; note: Note } | { ok: false; reason: string }
 export type Change = Partial<Pick<Note, 'text' | 'status' | 'sentAt' | 'project' | 'deleted'>>
 
+// What came out of a damaged database (open.ts): how many unsent and refused notes, and whether that's all of them.
+export type Damage = { kept: number; isWhole: boolean }
+
 // `run`: the hub's run the cursor belongs to. `pass`: counts the full pulls; `rebuilding` is set while
-// one is under way. `seenAt`: when the phone last had everything the hub had.
-type Meta = 'address' | 'run' | 'cursor' | 'pass' | 'rebuilding' | 'seenAt' | 'draft' | 'app'
+// one is under way, and `reached` is then the furthest the cursor had been. `seenAt`: when the phone
+// last had everything the hub had.
+type Meta = 'address' | 'run' | 'cursor' | 'pass' | 'rebuilding' | 'reached' | 'seenAt' | 'draft' | 'app' | 'damage'
 
 // What the hub sent: the notes, and the ids of any this app can't read (from a newer hub).
 export type Page = { run: string; notes: readonly Note[]; unread: readonly string[]; cursor: number }
@@ -69,18 +75,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
   db.exec('PRAGMA fullfsync = ON')
 
   let seen: Snapshot | undefined
-  const listeners = new Set<() => void>()
-  const changed = () => {
-    seen = undefined
-    for (const listener of listeners) {
-      // The change is already kept, so what a listener does can't make it look as if it wasn't.
-      try {
-        listener()
-      } catch (error) {
-        console.error('ostrakon: drawing a change failed', error)
-      }
-    }
-  }
+  const listeners = openListeners()
 
   // Everything in `work` is kept, or none of it.
   const commit = <T>(work: () => T): T => {
@@ -100,7 +95,8 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     } catch (error) {
       throw new StorageError(error instanceof Error ? error.message : String(error))
     }
-    changed()
+    seen = undefined
+    listeners.tell()
     return result
   }
 
@@ -116,7 +112,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
   const set = (key: Meta, value: string | null) =>
     value === null ? db.run('DELETE FROM meta WHERE key = ?', key) : db.run('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', key, value)
 
-  const hubRow = (id: string) => db.all<{ doc: string; pass: number }>('SELECT doc, pass FROM notes WHERE id = ?', id)[0]
+  const hubRow = (id: string) => db.all<{ doc: string; pass: number; newer: number }>('SELECT doc, pass, newer FROM notes WHERE id = ?', id)[0]
   const outboxRow = (id: string) => db.all<{ doc: string }>('SELECT doc FROM outbox WHERE id = ?', id)[0]
   const queue = (note: Note) => db.run('INSERT OR REPLACE INTO outbox (id, doc) VALUES (?, ?)', note.id, JSON.stringify(note))
 
@@ -127,8 +123,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     return theirs ? winner(parse(mine.doc), parse(theirs.doc)) : parse(mine.doc)
   }
 
-  const refuse = (note: Note, reason: string) => {
-    const base = current(note.id)
+  const refuse = (note: Note, reason: string, base: Note | null = current(note.id) ?? null) => {
     db.run('INSERT INTO refused (doc, reason, base) VALUES (?, ?, ?)', JSON.stringify(note), reason, base ? JSON.stringify(base) : null)
   }
   const refusedRow = (key: number): Refused | null => {
@@ -145,6 +140,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
   // (`pulled`), so one that goes offline or is killed halfway still has them.
   const rebuild = () => {
     set('pass', String(pass() + 1))
+    set('reached', String(Math.max(cursor(), Number(get('reached') ?? 0))))
     set('cursor', '0')
     set('rebuilding', '1')
   }
@@ -172,16 +168,21 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     else db.run('INSERT OR REPLACE INTO notes (id, doc, pass) VALUES (?, ?, ?)', best.id, JSON.stringify(best), pass())
   }
 
-  // Everything has been pulled again. A note the hub didn't send is one it lost, and gets it back. But
-  // a phone away longer than the hub keeps deletions (SPEC §6.3) may have missed that it was deleted.
+  // Longer than the hub keeps deletions (SPEC §6.3), so some may have been missed.
+  const wasAway = () => seenAt() !== 0 && now() - seenAt() > PURGE_AFTER_MS
+
+  // Everything has been pulled again. A note the hub didn't send is one it lost, and gets it back; but
+  // after a long time away it's one that was deleted, unless the hub is behind where it was: that
+  // never happens to one that has only been running.
   const finishRebuild = () => {
-    const wasAway = now() - seenAt() > PURGE_AFTER_MS
+    const isLost = !wasAway() || cursor() < Number(get('reached') ?? 0)
     for (const { doc } of db.all<{ doc: string }>('SELECT doc FROM notes WHERE pass <> ?', pass())) {
       const note = parse(doc)
-      if (!wasAway && !note.deleted) giveBack(note)
+      if (isLost && !note.deleted) giveBack(note)
     }
     db.run('DELETE FROM notes WHERE pass <> ?', pass())
     set('rebuilding', null)
+    set('reached', null)
   }
 
   // A change the person makes: kept, or the reason it wasn't.
@@ -253,12 +254,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
   return {
     snapshot,
     // Calls back after every change. Returns the way to stop.
-    subscribe: (listener: () => void) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
+    subscribe: listeners.add,
 
     // ---- what the person does ----
 
@@ -275,7 +271,9 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
       })
     },
 
-    change: (id: string, change: Change): Kept => {
+    // `shown`: the note as it was when the person started typing. If its text has changed since, what
+    // they typed becomes a new note, so neither replaces the other.
+    change: (id: string, change: Change, shown?: Note): Kept => {
       const said = change.text?.trim()
       if (said === '') return { ok: false, reason: 'Nothing to save' }
       return keep(() => {
@@ -284,6 +282,12 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
         // Measured against the hub's copy, as the hub will.
         const theirs = hubRow(id)
         if (said !== undefined && isTooLong(said, theirs && parse(theirs.doc).text)) return { ok: false, reason: TOO_LONG }
+        if (said !== undefined && shown && before.text !== shown.text && before.text !== said) {
+          const own = freshNote(said, change.project === undefined ? before.project : change.project)
+          queue(own)
+          return { ok: true, note: own }
+        }
+        if (theirs?.newer) return { ok: false, reason: NEEDS_UPDATE }
         const note = stamped({ ...before, ...change, text: said ?? before.text }, before.updated)
         queue(note)
         return { ok: true, note }
@@ -303,8 +307,8 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
         if (isTooLong(said, theirs && parse(theirs.doc).text)) return { ok: false, reason: TOO_LONG }
         // Compared with what was there, not by time: the phone's clock may have been set back.
         const latest = current(note.id)
-        const isSame = !latest || (base !== null && compareNotes(latest, base) === 0)
-        const isTextSame = latest && !latest.deleted && (latest.text === base?.text || latest.text === said)
+        const isSame = !latest || (base !== null && !theirs?.newer && compareNotes(latest, base) === 0)
+        const isTextSame = latest && !latest.deleted && !theirs?.newer && (latest.text === base?.text || latest.text === said)
         const again = isSame
           ? stamped({ ...note, text: said }, latest && compareNotes(latest, note) > 0 ? latest.updated : note.updated)
           : isTextSame
@@ -362,7 +366,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
       const out: Unsent[] = []
       let size = 0
       for (const { doc } of db.all<{ doc: string }>('SELECT doc FROM outbox ORDER BY seq LIMIT ?', count)) {
-        size += doc.length
+        size += bytesOf(doc)
         if (out.length > 0 && size > bytes) break
         out.push({ note: parse(doc), doc })
       }
@@ -385,6 +389,10 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
             if (!theirs || compareNotes(theirs, note) < 0) continue
             putHub(theirs)
           }
+          // The hub has merged it into a copy this app can't read. What was sent is the nearest to it, and
+          // isn't changed here again: that would replace what can't be seen.
+          if (answer.unread.includes(note.id) && reason === undefined)
+            db.run('INSERT OR REPLACE INTO notes (id, doc, pass, newer) VALUES (?, ?, ?, 1)', note.id, doc, pass())
           const isStill = db.run('DELETE FROM outbox WHERE id = ? AND doc = ?', note.id, doc) > 0
           if (reason !== undefined && isStill) refuse(note, reason)
           answered += 1
@@ -397,10 +405,16 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
         if (db.run('DELETE FROM outbox WHERE id = ? AND doc = ?', note.id, doc) > 0) refuse(note, reason)
       }),
 
+    // Moves a change to the back of the outbox, so one that never gets through doesn't hold up the rest.
+    stepAside: ({ note, doc }: Unsent) =>
+      commit(() => {
+        if (outboxRow(note.id)?.doc === doc) queue(note)
+      }),
+
     // Called before the first pull after a while: past the time the hub keeps deletions, the changes
     // since the cursor no longer say what was deleted.
     catchUp: () => {
-      if (get('run') !== null && get('rebuilding') === null && now() - seenAt() > PURGE_AFTER_MS) commit(rebuild)
+      if (get('run') !== null && get('rebuilding') === null && wasAway()) commit(rebuild)
     },
 
     // A page of changes after `since`, with the cursor it leads to. False when it was asked for with
@@ -410,14 +424,19 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
       const isEnd = page.cursor === since
       // The usual quiet answer changes nothing, so nothing is written or drawn.
       if (get('run') === page.run && cursor() === since && isEnd && !isRebuilding && page.notes.length === 0) {
-        if (now() - seenAt() > SEEN_EVERY_MS) set('seenAt', String(now()))
+        // Either way round: the clock may have been ahead, and set back.
+        if (Math.abs(now() - seenAt()) > SEEN_EVERY_MS) {
+          try {
+            set('seenAt', String(now()))
+          } catch {}
+        }
         return true
       }
       return commit(() => {
         adopt(page.run)
         if (cursor() !== since) return false
         for (const note of page.notes) putHub(note)
-        for (const id of page.unread) db.run('UPDATE notes SET pass = ? WHERE id = ?', pass(), id)
+        for (const id of page.unread) db.run('UPDATE notes SET pass = ?, newer = 1 WHERE id = ?', pass(), id)
         set('cursor', String(page.cursor))
         // Nothing further, so the phone has everything.
         if (isEnd) {
@@ -443,20 +462,28 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
       if (from !== null && count > 0 && !isDiscarding) return count
       commit(() => {
         if (from !== null) for (const table of ['notes', 'outbox', 'refused']) db.run(`DELETE FROM ${table}`)
-        for (const key of ['run', 'cursor', 'pass', 'rebuilding', 'seenAt'] as const) set(key, null)
+        for (const key of ['run', 'cursor', 'pass', 'rebuilding', 'reached', 'seenAt'] as const) set(key, null)
         set('address', address)
       })
       return 0
     },
 
     // Puts back what was read from a damaged database (open.ts).
-    takeBack: (saved: { outbox: string[]; refused: { doc: string; reason: string }[]; address: string | null; draft: string | null }) =>
+    takeBack: (saved: { outbox: Note[]; refused: Omit<Refused, 'key'>[]; address: string | null; draft: string | null }, damage: Damage) =>
       commit(() => {
-        for (const doc of saved.outbox) queue(parse(doc))
-        for (const { doc, reason } of saved.refused) refuse(parse(doc), reason)
+        for (const note of saved.outbox) queue(note)
+        for (const { note, reason, base } of saved.refused) refuse(note, reason, base)
+        set('damage', JSON.stringify(damage))
         set('address', saved.address)
         set('draft', saved.draft)
       }),
+
+    // Kept until the person has been told, however often the app is opened before that.
+    damage: () => {
+      const value = get('damage')
+      return value === null ? null : (JSON.parse(value) as Damage)
+    },
+    forgetDamage: () => commit(() => set('damage', null)),
 
     close: db.close,
   }

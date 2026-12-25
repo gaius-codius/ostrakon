@@ -77,6 +77,17 @@ describe('hub', () => {
     expect(Date.now() - started).toBeLessThan(2000)
   })
 
+  test('a device can ask for fewer changes at a time, and never gets more than a page', async () => {
+    const { call } = fresh()
+    await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes: [note(A), note(B)] }) })
+    const get = async (query: string) => (await (await call(`/api/changes?${query}`)).json()) as { notes: Note[]; cursor: number }
+    const first = await get('since=0&limit=1')
+    expect([first.notes.map(n => n.id), first.cursor]).toEqual([[A], 1])
+    const rest = await get('since=1&limit=1')
+    expect([rest.notes.map(n => n.id), rest.cursor]).toEqual([[B], 2])
+    for (const limit of ['0', '-1', 'x', '1.5', '', '9999']) expect((await get(`since=0&limit=${limit}`)).notes).toHaveLength(2)
+  })
+
   test('a cursor from a hub that was reset starts over', async () => {
     const { call } = fresh()
     await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes: [note(A)] }) })

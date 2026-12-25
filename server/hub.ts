@@ -504,7 +504,9 @@ export const handler = (
         // A cursor from before a reset of the database (larger than any seq) starts over.
         const from = after > hub.cursor() ? 0 : after
         await hub.waitFor(from, wait * 1000)
-        return json(hub.changes(from, undefined, url.searchParams.get('requests') === '1'))
+        // Fewer notes per answer, for a phone on a slow connection.
+        const limit = Number(url.searchParams.get('limit') ?? MAX_BATCH)
+        return json(hub.changes(from, Number.isInteger(limit) && limit > 0 ? Math.min(limit, MAX_BATCH) : MAX_BATCH, url.searchParams.get('requests') === '1'))
       }
       if (path === '/api/notes' && request.method === 'POST') {
         const body = (await request.json()) as { notes?: unknown }

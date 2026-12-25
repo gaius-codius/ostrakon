@@ -2,7 +2,7 @@
 import { openNotes } from './open'
 import { filesIn, noteOf, options } from './testing'
 
-const { store } = openNotes(filesIn(process.argv[2] ?? ''), options())
+const store = openNotes(filesIn(process.argv[2] ?? ''), options())
 for (let i = 0; ; i++) {
   const kept = store.write(`note ${i}`, null)
   if (!kept.ok) throw new Error(kept.reason)
