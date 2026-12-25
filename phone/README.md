@@ -1,6 +1,6 @@
 # The phone app
 
-The ostrakon app for iPhone and Android, built with [Expo](https://docs.expo.dev) SDK 58. **In development:** so far it has the look and its parts, and no notes yet. The web app the hub serves ([`docs/phone.md`](../docs/phone.md)) is the one to use.
+The ostrakon app for iPhone and Android, built with [Expo](https://docs.expo.dev) SDK 58. **In development:** so far it has the look and its parts, and the storage and sync underneath, but no screen shows your notes yet. The web app the hub serves ([`docs/phone.md`](../docs/phone.md)) is the one to use.
 
 ## Run it on your phone
 
@@ -49,5 +49,6 @@ bun run bundle
 ```
 
 - **Colours, sizes and gaps** come from `src/theme.ts`. [`docs/DESIGN.md` §10](../docs/DESIGN.md#10-the-phone-app) is the guide, and `tools/check-design.ts` holds the two together.
+- **Notes and sync** are in `src/notes/` ([SPEC §9.6](../docs/SPEC.md)). Anything that decides something goes in a file the tests can run in Bun; `phone.ts` only connects it to the phone.
 - **Code shared with the plugin** (merging, types, project colours) is imported from `../plugin`, never copied.
 - **Library versions** are set by the Expo SDK. Change them with `bunx expo install --fix`, not one at a time.

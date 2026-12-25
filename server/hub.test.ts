@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { Note } from '../plugin/types'
-import { MAX_BYTES, TOO_LONG } from './cap'
+import { MAX_BYTES, TOO_LONG } from '../plugin/src/cap'
 import { PAIR_TTL_MS, VERSION, handler, openHub, pairLink, toNote } from './hub'
 
 const dirs: string[] = []
@@ -75,6 +75,17 @@ describe('hub', () => {
     const body = (await (await waiting).json()) as { notes: Note[]; cursor: number }
     expect(body.notes.map(n => n.id)).toEqual([B])
     expect(Date.now() - started).toBeLessThan(2000)
+  })
+
+  test('a device can ask for fewer changes at a time, and never gets more than a page', async () => {
+    const { call } = fresh()
+    await call('/api/notes', { method: 'POST', body: JSON.stringify({ notes: [note(A), note(B)] }) })
+    const get = async (query: string) => (await (await call(`/api/changes?${query}`)).json()) as { notes: Note[]; cursor: number }
+    const first = await get('since=0&limit=1')
+    expect([first.notes.map(n => n.id), first.cursor]).toEqual([[A], 1])
+    const rest = await get('since=1&limit=1')
+    expect([rest.notes.map(n => n.id), rest.cursor]).toEqual([[B], 2])
+    for (const limit of ['0', '-1', 'x', '1.5', '', '9999']) expect((await get(`since=0&limit=${limit}`)).notes).toHaveLength(2)
   })
 
   test('a cursor from a hub that was reset starts over', async () => {
