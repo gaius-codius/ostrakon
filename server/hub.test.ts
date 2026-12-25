@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { Note } from '../plugin/types'
-import { MAX_BYTES, TOO_LONG } from './cap'
+import { MAX_BYTES, TOO_LONG } from '../plugin/src/cap'
 import { PAIR_TTL_MS, VERSION, handler, openHub, pairLink, toNote } from './hub'
 
 const dirs: string[] = []

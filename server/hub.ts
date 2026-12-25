@@ -25,7 +25,7 @@ import { PURGE_AFTER_MS, isPurgeable, nextStamp, winner } from '../plugin/src/me
 import { repoOf } from '../plugin/src/project'
 import { ulid } from '../plugin/src/ulid'
 import manifest from '../plugin/.claude-plugin/plugin.json'
-import { TOO_LONG, bytesOf, isTooLong } from './cap'
+import { TOO_LONG, bytesOf, isTooLong } from '../plugin/src/cap'
 import { filingFromEnv } from './filing'
 import { type Draft, type Filing, NotCreated, isDraft, type Outcome, issueUrl, issueUrlIn, openRequests, shortError } from './requests'
 

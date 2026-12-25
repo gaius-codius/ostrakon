@@ -7,7 +7,7 @@
 
 import { labelsOf } from '../plugin/src/model.ts'
 import { basename, folderKey, normalizeRemote } from '../plugin/src/project.ts'
-import { isTooLong, TOO_LONG } from '../server/cap.ts'
+import { isTooLong, TOO_LONG } from '../plugin/src/cap.ts'
 import { type Filed, type JotDeps, jot, knownProjects, notesDirOf, settingsFileOf, settingsOf } from '../server/jot.ts'
 import { HELPER_MS } from './helper.ts'
 

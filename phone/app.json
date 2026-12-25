@@ -9,7 +9,7 @@
     "icon": "../server/public/icon-512.png",
     "ios": { "bundleIdentifier": "io.github.gaiuscodius.ostrakon" },
     "android": { "package": "io.github.gaiuscodius.ostrakon" },
-    "plugins": ["expo-router"],
+    "plugins": ["expo-router", "expo-sqlite", "expo-secure-store"],
     "experiments": { "typedRoutes": false }
   }
 }

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 import { parseNote, serializeNote } from '../plugin/src/frontmatter.ts'
 import type { Note } from '../plugin/types'
-import { MAX_BYTES, TOO_LONG } from '../server/cap.ts'
+import { MAX_BYTES, TOO_LONG } from '../plugin/src/cap.ts'
 import type { JotDeps } from '../server/jot.ts'
 import { folderProjectKey, type Git, gitIn, knownFolderProject, NOTHING, needsNote, send, textToSend } from './send.ts'
 
