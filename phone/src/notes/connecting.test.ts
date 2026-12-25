@@ -103,3 +103,17 @@ test('leaving the screen, or starting another, ends it', async () => {
   expect((await last.outcome).kind).toBe('connected')
   link.stop()
 })
+
+test('says so when the notes cannot be read', async () => {
+  const { link } = phone()
+  const connecting = openConnecting(
+    link,
+    async found => ({ ok: true, connection: { address: found.address, token: 'b' } }),
+    () => {
+      throw new Error('disk')
+    },
+  )
+  expect((await connecting.start({ address: B, code: 'x' }, async () => true).outcome).kind).toBe('failed')
+  expect(link.link()).toEqual({ kind: 'paired', address: ADDRESS })
+  link.stop()
+})

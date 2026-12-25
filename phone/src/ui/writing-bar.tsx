@@ -105,6 +105,9 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
   useEffect(() => {
     if (isSaved && saved !== null && saved !== 'waiting') AccessibilityInfo.announceForAccessibility(SAVED[saved])
   }, [isSaved, saved])
+  useEffect(() => {
+    if (warning !== '') AccessibilityInfo.announceForAccessibility(warning)
+  }, [warning])
 
   const type = (value: string) => {
     setText(value)
@@ -186,6 +189,13 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
           },
         ]}
       >
+        {!isWriting && warning !== '' && (
+          <View style={styles.warning}>
+            <Txt type='meta' colour='errorText'>
+              {warning}
+            </Txt>
+          </View>
+        )}
         <View style={[styles.card, { backgroundColor: colour.surface, borderColor: isWriting ? colour.accent : colour.line }]}>
           <View style={styles.top}>
             <TextInput
@@ -278,6 +288,7 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
 const styles = StyleSheet.create({
   scrim: { opacity: 0.65 },
   bar: { paddingHorizontal: SPACE.s, paddingTop: SPACE.s, borderTopWidth: StyleSheet.hairlineWidth },
+  warning: { paddingHorizontal: SPACE.s, paddingBottom: SPACE.s },
   card: { borderRadius: RADIUS.card, borderWidth: 1 },
   top: { flexDirection: 'row', alignItems: 'center', paddingRight: SPACE.xs },
   field: {

@@ -1,6 +1,6 @@
 import { Stack, useRouter } from 'expo-router'
 import { type ComponentRef, useRef, useState } from 'react'
-import { ScrollView, StyleSheet, TextInput, type TextInputProps, View } from 'react-native'
+import { Platform, ScrollView, StyleSheet, TextInput, type TextInputProps, View } from 'react-native'
 
 import { RADIUS, SIZE, SPACE, TYPE } from '../theme'
 import { Button } from '../ui/button'
@@ -39,8 +39,11 @@ export default function AddressScreen() {
   const second = useRef<ComponentRef<typeof TextInput>>(null)
   const connect = async () => {
     const typed = read.typed({ address, token })
-    if ('reason' in typed) setProblem(typed.reason)
-    else if ((await run(typed.found))?.kind === 'connected') router.dismissTo('/')
+    if ('reason' in typed) {
+      // Cleared first, so the same mistake twice is said twice.
+      setProblem('')
+      setTimeout(() => setProblem(typed.reason))
+    } else if ((await run(typed.found))?.kind === 'connected') router.dismissTo('/')
   }
   return (
     <ScrollView
@@ -61,12 +64,14 @@ export default function AddressScreen() {
         onChangeText={setAddress}
         onSubmitEditing={() => second.current?.focus()}
       />
+      {/* Shown as typed: iOS offers to save whatever is in a hidden field as a password, which would
+          put the token in iCloud. As a password you can see, Android's keyboard doesn't learn it. */}
       <Field
         label='Token'
         field={second}
-        secureTextEntry
-        textContentType='none'
-        autoComplete='off'
+        spellCheck={false}
+        keyboardType={Platform.OS === 'android' ? 'visible-password' : 'ascii-capable'}
+        importantForAutofill='no'
         returnKeyType='go'
         value={token}
         onChangeText={setToken}

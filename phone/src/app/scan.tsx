@@ -1,24 +1,25 @@
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { Stack, useRouter } from 'expo-router'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AppState, Linking, ScrollView, StyleSheet, View } from 'react-native'
 
-import { CODE_USED, NOT_A_CODE } from '../notes/pairing'
+import { NOT_A_CODE } from '../notes/pairing'
 import { RADIUS, SPACE } from '../theme'
 import { Button } from '../ui/button'
 import { Txt } from '../ui/text'
 import { useConnect } from '../ui/use-connect'
 import { usePhone } from '../ui/use-phone'
 
-const AGAIN_MS = 3000
-
 export default function ScanScreen() {
   const router = useRouter()
   const { read } = usePhone()
   const { run, isBusy, problem, setProblem } = useConnect()
   const [permission, ask, look] = useCameraPermissions()
-  // The camera sees the same code many times a second. One that failed is tried again after a while.
+  // The camera sees the same code many times a second.
   const last = useRef('')
+  // After a try, nothing is scanned until the person asks: the question or the reason stays put.
+  const isPaused = useRef(false)
+  const [hasFailed, setHasFailed] = useState(false)
   const canAsk = permission?.canAskAgain ?? true
   const isWaiting = permission !== null && !permission.granted && permission.status === 'undetermined'
   useEffect(() => {
@@ -33,18 +34,21 @@ export default function ScanScreen() {
   }, [look])
 
   const scanned = async (text: string) => {
-    if (isBusy || text === last.current) return
+    if (isBusy || isPaused.current || text === last.current) return
     last.current = text
     const found = read.scan(text)
     if (!found) return setProblem(NOT_A_CODE)
+    isPaused.current = true
     const outcome = await run(found)
     if (outcome?.kind === 'connected') router.dismissTo('/')
     else if (outcome?.kind === 'declined') router.back()
-    // A used code stays used.
-    else if (outcome?.kind === 'failed' && outcome.reason !== CODE_USED)
-      setTimeout(() => {
-        if (last.current === text) last.current = ''
-      }, AGAIN_MS)
+    else setHasFailed(true)
+  }
+  const again = () => {
+    last.current = ''
+    isPaused.current = false
+    setHasFailed(false)
+    setProblem('')
   }
   return (
     <ScrollView contentInsetAdjustmentBehavior='automatic' contentContainerStyle={styles.page}>
@@ -73,6 +77,7 @@ export default function ScanScreen() {
           </Txt>
         </View>
       )}
+      {hasFailed && <Button label='Scan again' onPress={again} />}
       <Button label='Enter address and token' onPress={() => router.replace('/address')} />
     </ScrollView>
   )

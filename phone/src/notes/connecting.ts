@@ -11,6 +11,8 @@ export type Outcome = { kind: 'connected' | 'declined' | 'gone' } | { kind: 'fai
 export type Leaving = { from: string; to: string; unsent: number }
 export type Ask = (leaving: Leaving) => Promise<boolean>
 
+const WENT_WRONG = "Couldn't connect. Try again."
+
 export const openConnecting = (hub: HubLink, get: (found: Scanned) => Promise<Paired>, unsent: () => number) => {
   let current: object | undefined
   const start = (found: Scanned, ask: Ask) => {
@@ -44,7 +46,13 @@ export const openConnecting = (hub: HubLink, get: (found: Scanned) => Promise<Pa
     const cancel = () => {
       if (current === mine) current = undefined
     }
-    return { outcome: run().finally(cancel), cancel }
+    return {
+      outcome: run()
+        // The database couldn't be read.
+        .catch((): Outcome => (isGone() ? { kind: 'gone' } : { kind: 'failed', reason: WENT_WRONG }))
+        .finally(cancel),
+      cancel,
+    }
   }
   return { start }
 }

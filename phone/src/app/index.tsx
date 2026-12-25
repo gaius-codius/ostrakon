@@ -85,9 +85,7 @@ const Above = () => {
         <View style={styles.notice}>
           <StatusLine icon='problem' text='The notes on this phone were damaged' />
           <Txt type='meta' colour='textSoft'>
-            {damage.isWhole
-              ? `${countOf(damage.kept)} that hadn't reached the hub were kept.`
-              : `${countOf(damage.kept)} that hadn't reached the hub were kept. Some may be lost.`}
+            {`${countOf(damage.kept)} that hadn't reached the hub ${damage.kept === 1 ? 'was' : 'were'} kept.${damage.isWhole ? '' : ' Some may be lost.'}`}
           </Txt>
           <Button label='OK' onPress={seen} />
         </View>
