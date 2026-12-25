@@ -54,7 +54,7 @@ export default function StylePage() {
   }
   return (
     <View style={styles.screen}>
-      <Stack.Screen options={{ title: 'Style', headerLargeTitleEnabled: true }} />
+      <Stack.Screen options={{ title: 'Style' }} />
       <Stack.SearchBar
         placeholder='Search'
         placement='integratedButton'
