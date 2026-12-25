@@ -154,6 +154,9 @@ describe('changing', () => {
     store.pulled(10, page([{ ...shown, text: 'v2', updated: new Date(NOW + DAY).toISOString() }], 11))
     expect(store.change(shown.id, { text: 'v1 and more' }, shown)).toMatchObject({ ok: true, note: { project: CC } })
     expect(texts(store).sort()).toEqual(['v1 and more', 'v2'])
+    // Saved without typing: no copy of the old text.
+    expect(store.change(shown.id, { text: 'v1' }, shown).ok).toBe(true)
+    expect(texts(store).sort()).toEqual(['v1 and more', 'v2'])
     // Unchanged since, it's the same note.
     const now = store.snapshot().notes.get(shown.id)?.note
     expect(store.change(shown.id, { text: 'v3' }, now)).toMatchObject({ ok: true, note: { id: shown.id } })
@@ -221,6 +224,15 @@ describe("the hub's answer to a push", () => {
     store.pulled(0, page([{ ...note, text: 'read', updated: new Date(Date.now() + DAY).toISOString() }], 4))
     expect(store.change(note.id, { status: 'archived' }).ok).toBe(true)
   })
+})
+
+test("a copy this app can't read does not hide a newer one it could", () => {
+  const store = memoryStore()
+  const note = written(store, 'mine')
+  const sent = store.unsent(10, 1e6)
+  store.pulled(0, page([{ ...note, text: 'newer', updated: new Date(Date.now() + DAY).toISOString() }], 4))
+  store.settle(sent, { ...answer([]), unread: [note.id] })
+  expect(texts(store)).toEqual(['newer'])
 })
 
 test('a batch is measured in bytes, not characters', () => {
@@ -412,6 +424,32 @@ describe('another run of the hub', () => {
     expect(queued(store)).toEqual(['b'])
   })
 
+  test('what this phone sends meanwhile does not make up for where the hub was', () => {
+    const time = clock()
+    const store = memoryStore({ now: time.now })
+    pullAll(store, [a, b])
+    const mine = [written(store, 'one'), written(store, 'two')]
+    time.pass(61 * DAY)
+    store.catchUp()
+    store.settle(store.unsent(10, 1e6), answer(mine, [], 'run-2'))
+    store.pulled(0, page([a, ...mine], 11, 'run-2'))
+    store.pulled(11, page([], 11, 'run-2'))
+    expect(queued(store)).toEqual(['b'])
+  })
+
+  test('nor makes a hub that was only restarted look behind', () => {
+    const time = clock()
+    const store = memoryStore({ now: time.now })
+    pullAll(store, [a, b])
+    const mine = [written(store, 'one')]
+    time.pass(61 * DAY)
+    store.catchUp()
+    store.settle(store.unsent(10, 1e6), answer(mine, [], 'run-2'))
+    store.pulled(0, page([a, ...mine], 11, 'run-2'))
+    store.pulled(11, page([], 11, 'run-2'))
+    expect(queued(store)).toEqual([])
+  })
+
   test('a hub restored before the phone ever had everything gets back what it had taken', () => {
     const store = memoryStore()
     store.pulled(0, page([a], 1))
@@ -547,6 +585,22 @@ describe('opening', () => {
     store.retry(refused[0]?.key ?? -1)
     expect(texts(store)).toContain('later edit')
     expect(texts(store)).toContain('refused edit')
+  })
+
+  test('rows that are not notes any more do not stop the rest from being kept', () => {
+    const { files } = filled(40)
+    const db = files.open(MAIN)
+    db.run("UPDATE outbox SET doc = '7' WHERE seq = (SELECT max(seq) FROM outbox)")
+    db.run("UPDATE outbox SET doc = '{}' WHERE seq = (SELECT min(seq) FROM outbox)")
+    // As a damaged page can: a refusal without its reason.
+    db.exec('CREATE TABLE bare AS SELECT key, doc, NULL AS reason, base FROM refused; DROP TABLE refused; ALTER TABLE bare RENAME TO refused')
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    db.close()
+    spoilOnePage(files)
+    const store = openNotes(files, options())
+    expect(store.snapshot().queued).toBeGreaterThan(20)
+    expect(store.snapshot().refused).toMatchObject([{ note: { text: 'refused edit' }, reason: '' }])
+    expect(store.damage()?.isWhole).toBe(false)
   })
 
   // Every step of a recovery in turn: the disk fills or the app is killed there, and it's opened again.

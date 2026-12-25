@@ -97,10 +97,10 @@ export const hubClient = (fetch: Fetch, { address, token }: Connection, askMs = 
         answer = await hubAdapter(through, address, token).push([...sent])
       })
       // One this app can't read answers for a note only when it holds text and is as new as what was sent.
-      const stamps = new Map(sent.map(note => [note.id, note.updated]))
+      const stamps = new Map(sent.map(note => [note.id, Date.parse(note.updated)]))
       const isWinner = (id: string) =>
         (body.notes as ({ id?: unknown; text?: unknown; updated?: unknown } | null)[]).some(
-          raw => raw?.id === id && typeof raw.text === 'string' && typeof raw.updated === 'string' && raw.updated >= (stamps.get(id) ?? ''),
+          raw => raw?.id === id && typeof raw.text === 'string' && typeof raw.updated === 'string' && Date.parse(raw.updated) >= (stamps.get(id) ?? 0),
         )
       return { run: String(body.hub), notes: answer.notes, unread: unreadOf(body, answer.notes).filter(isWinner), rejected: answer.rejected ?? [] }
     },

@@ -62,9 +62,11 @@ const metaOf = (db: Db, key: string) => {
   }
 }
 
+// A row's note, or null when it isn't one: a single bad row mustn't stop the rest from being kept.
 const noteOf = (doc: string | null) => {
   try {
-    return doc === null ? null : (JSON.parse(doc) as Note)
+    const note = doc === null ? null : (JSON.parse(doc) as Note | null)
+    return note && typeof note.id === 'string' && typeof note.text === 'string' && !Number.isNaN(Date.parse(note.updated)) ? note : null
   } catch {
     return null
   }
@@ -79,16 +81,18 @@ const quietly = (work: () => void) => {
 const salvage = (db: Db | undefined) => {
   if (!db) return { saved: { outbox: [], refused: [], address: null, draft: null }, damage: { kept: 0, isWhole: false } }
   const outbox = rowsOf<Row>(db, 'seq AS at, doc', 'outbox')
-  const refused = rowsOf<Row & { reason: string; base: string | null }>(db, 'key AS at, doc, reason, base', 'refused')
-  return {
-    saved: {
-      outbox: outbox.rows.map(row => JSON.parse(row.doc) as Note),
-      refused: refused.rows.map(({ doc, reason, base }): Omit<Refused, 'key'> => ({ note: JSON.parse(doc) as Note, reason, base: noteOf(base) })),
-      address: metaOf(db, 'address'),
-      draft: metaOf(db, 'draft'),
-    },
-    damage: { kept: outbox.rows.length + refused.rows.length, isWhole: outbox.isWhole && refused.isWhole },
+  const refused = rowsOf<Row & { reason: string | null; base: string | null }>(db, 'key AS at, doc, reason, base', 'refused')
+  const saved = {
+    outbox: outbox.rows.map(row => noteOf(row.doc)).filter(note => note !== null),
+    refused: refused.rows.flatMap(({ doc, reason, base }): Omit<Refused, 'key'>[] => {
+      const note = noteOf(doc)
+      return note ? [{ note, reason: String(reason ?? ''), base: noteOf(base) }] : []
+    }),
+    address: metaOf(db, 'address'),
+    draft: metaOf(db, 'draft'),
   }
+  const kept = saved.outbox.length + saved.refused.length
+  return { saved, damage: { kept, isWhole: outbox.isWhole && refused.isWhole && kept === outbox.rows.length + refused.rows.length } }
 }
 
 // Throws when the notes can't be opened (a full disk, or a database from a newer app). Nothing is

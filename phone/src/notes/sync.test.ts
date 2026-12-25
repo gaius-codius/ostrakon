@@ -216,8 +216,9 @@ describe('an answer this app cannot read', () => {
     return store
   }
 
-  test('counts when it is as new as what was sent', async () => {
-    const store = await answering({})
+  // The second is as late, said in another time zone.
+  test.each([[{}], [{ updated: '2999-01-01T00:00:00.000-05:00' }]])('counts when it is as new as what was sent: %j', async raw => {
+    const store = await answering(raw)
     expect([store.snapshot().queued, texts(store)]).toEqual([0, ['mine']])
   })
 

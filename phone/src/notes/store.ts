@@ -273,7 +273,10 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
 
     // `shown`: the note as it was when the person started typing. If its text has changed since, what
     // they typed becomes a new note, so neither replaces the other.
-    change: (id: string, change: Change, shown?: Note): Kept => {
+    change: (id: string, asked: Change, shown?: Note): Kept => {
+      // Saved as it was: not a change to the text.
+      const { text: _, ...rest } = asked
+      const change: Change = shown && asked.text !== undefined && asked.text.trim() === shown.text ? rest : asked
       const said = change.text?.trim()
       if (said === '') return { ok: false, reason: 'Nothing to save' }
       return keep(() => {
@@ -388,11 +391,16 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
             // Merged, the hub's copy is this one or one that beats it. Anything else isn't an answer.
             if (!theirs || compareNotes(theirs, note) < 0) continue
             putHub(theirs)
+            // It moved the hub's cursor on by one, which says nothing about where the hub was.
+            if (get('rebuilding') !== null && compareNotes(theirs, note) === 0) set('reached', String(Number(get('reached') ?? 0) + 1))
           }
           // The hub has merged it into a copy this app can't read. What was sent is the nearest to it, and
           // isn't changed here again: that would replace what can't be seen.
-          if (answer.unread.includes(note.id) && reason === undefined)
-            db.run('INSERT OR REPLACE INTO notes (id, doc, pass, newer) VALUES (?, ?, ?, 1)', note.id, doc, pass())
+          if (answer.unread.includes(note.id) && reason === undefined) {
+            const held = hubRow(note.id)
+            const nearest = held && compareNotes(parse(held.doc), note) > 0 ? held.doc : doc
+            db.run('INSERT OR REPLACE INTO notes (id, doc, pass, newer) VALUES (?, ?, ?, 1)', note.id, nearest, pass())
+          }
           const isStill = db.run('DELETE FROM outbox WHERE id = ? AND doc = ?', note.id, doc) > 0
           if (reason !== undefined && isStill) refuse(note, reason)
           answered += 1
