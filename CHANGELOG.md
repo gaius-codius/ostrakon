@@ -8,6 +8,7 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ### Fixed
 
+- With a hub set, `claude -p` and other headless sessions no longer wait up to 25 seconds before the next turn or before exiting.
 - An edit made in Obsidian or another editor at the same moment as ostrakon saves the note counts as an edit, so an older copy from elsewhere can't replace it.
 - A session paused for over a minute just as it takes a note's lock no longer takes it from the session that has it by then.
 

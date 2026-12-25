@@ -1622,7 +1622,16 @@ const prunePicks = async ($: EngineInterface) => {
 const syncHost = ($: EngineInterface): SyncHost => ({
   storeIO: () => storeIO($),
   local: () => read($, notes),
-  fetch: (url, init) => $.http.fetch(url, init),
+  // Streamed, though it's read whole: a headless Claude Code starts no turn, and doesn't exit, while
+  // a plugin's $.http.fetch is out, and the hub's long poll nearly always is. It doesn't wait for a
+  // stream (tools/turn-wait.test.ts).
+  fetch: async (url, init) => {
+    const stream = $.http.stream(url, init)
+    let text = ''
+    for await (const piece of stream) text += piece.text ?? ''
+    const { status, ok } = await stream.result
+    return { status, ok, text }
+  },
   realpath: async path => {
     const real = await $.process.run(['realpath', '-m', '--', path])
     return real.exitCode === 0 ? real.stdout.trim() : undefined
