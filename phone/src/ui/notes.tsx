@@ -1,12 +1,13 @@
 import { type ReactNode, useRef } from 'react'
-import { Platform, Pressable, StyleSheet, View } from 'react-native'
+import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native'
 
 import type { NoteBy, NoteStatus } from '../../../plugin/types'
+import { piecesOf } from '../search'
 import { START_PX } from '../swipe'
 import { RADIUS, SIZE, SPACE } from '../theme'
 import { Button } from './button'
 import { Icon } from './icon'
-import { Txt } from './text'
+import { Hit, Txt } from './text'
 import { useTheme } from './use-theme'
 
 // A project's dot; a ring for unfiled. Always beside its name, never on its own.
@@ -74,20 +75,33 @@ export const NoteFrom = (props: FromProps) => {
 // About what three lines hold. The rest is read on the note's own page.
 const READ_MOST = 200
 
-type RowProps = { text: string; age: string; by: NoteBy; isQueued?: boolean; isFirst?: boolean; onPress?: () => void; onArchive?: () => void }
+type RowProps = {
+  text: string
+  age: string
+  by: NoteBy
+  isQueued?: boolean
+  isFirst?: boolean
+  // What a search looks for, to mark in the text.
+  words?: string
+  onPress?: () => void
+  onArchive?: () => void
+}
 
 // One note in the list: its text, at most three lines, then where it came from and its age.
-export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, onPress, onArchive }: RowProps) => {
+export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, words = '', onPress, onArchive }: RowProps) => {
   const { colour } = useTheme()
   // Where the finger went down. A swipe that wasn't taken for one still ends as a press on a row this wide.
   const down = useRef<{ x: number; y: number } | null>(null)
   // In a list, that it's queued says more than how old it is.
   const when = isQueued ? '' : age
-  const said = text.length > READ_MOST ? `${text.slice(0, READ_MOST).replace(/\s+\S*$/, '')}…` : text
+  const { fontScale } = useWindowDimensions()
+  const pieces = words === '' ? null : piecesOf(text, words, fontScale)
+  const drawn = pieces ? pieces.map(piece => piece.text).join('') : text
+  const said = drawn.length > READ_MOST ? `${drawn.slice(0, READ_MOST).replace(/\s+\S*$/, '')}…` : drawn
   const label = [said, ...fromOf({ by, when, isQueued })].join(', ')
   const inside = (
     <View style={[styles.rowInner, !isFirst && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colour.line }]}>
-      <Txt numberOfLines={3}>{text}</Txt>
+      <Txt numberOfLines={3}>{pieces ? pieces.map((piece, i) => (piece.isHit ? <Hit key={i}>{piece.text}</Hit> : piece.text)) : text}</Txt>
       <NoteFrom by={by} when={when} isQueued={isQueued} />
     </View>
   )

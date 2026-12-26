@@ -21,6 +21,7 @@ export const COLOUR = {
     error: '#c0362c',
     errorText: '#a32a20',
     errorWash: 'rgba(192, 54, 44, 0.08)',
+    fresh: 'rgba(44, 122, 57, 0.1)',
   },
   dark: {
     bg: '#141416',
@@ -38,6 +39,7 @@ export const COLOUR = {
     error: '#ef6b5f',
     errorText: '#f3a097',
     errorWash: 'rgba(239, 107, 95, 0.12)',
+    fresh: 'rgba(78, 186, 101, 0.1)',
   },
 } as const
 

@@ -1,12 +1,12 @@
 import { type ComponentRef, type RefObject, useEffect, useRef, useState } from 'react'
-import { BackHandler, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
+import { BackHandler, Modal, Platform, Pressable, ScrollView, StyleSheet, type TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { matchPlaces, type Place } from '../places'
-import { RADIUS, SIZE, SPACE, TYPE } from '../theme'
+import { SIZE, SPACE } from '../theme'
 import { Button } from './button'
-import { Icon } from './icon'
 import { Dot } from './notes'
+import { SearchField } from './search-field'
 import { Txt } from './text'
 import { useTheme } from './use-theme'
 
@@ -73,22 +73,15 @@ const Places = ({
         </View>
         <Button label='Done' onPress={onClose} />
       </View>
-      <View style={[styles.search, { backgroundColor: colour.raised }]}>
-        <Icon name='search' colour='dim' isSmall />
-        <TextInput
-          ref={search}
-          accessibilityLabel='Search projects'
-          placeholder='Search projects'
-          placeholderTextColor={colour.dim}
-          selectionColor={colour.accent}
-          autoCapitalize='none'
-          autoCorrect={false}
+      <View style={styles.search}>
+        <SearchField
+          field={search}
+          label='Search projects'
           returnKeyType='go'
           submitBehavior='submit'
           value={query}
           onChangeText={setQuery}
           onSubmitEditing={pickFirst}
-          style={[styles.input, { color: colour.text }]}
         />
       </View>
       <ScrollView
@@ -152,15 +145,7 @@ export const PlacePicker = ({ isOpen, onGone, ...rest }: Props) => {
 const styles = StyleSheet.create({
   sheet: { flex: 1, gap: SPACE.m },
   bar: { flexDirection: 'row', alignItems: 'center', gap: SPACE.s, paddingHorizontal: SPACE.gutter },
-  search: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACE.s,
-    marginHorizontal: SPACE.gutter,
-    paddingHorizontal: SPACE.m,
-    borderRadius: RADIUS.control,
-  },
-  input: { flex: 1, minHeight: SIZE.target, fontSize: TYPE.body.fontSize },
+  search: { paddingHorizontal: SPACE.gutter },
   row: { flexDirection: 'row', alignItems: 'center', gap: SPACE.m, minHeight: SIZE.target, paddingHorizontal: SPACE.gutter, paddingVertical: SPACE.m },
   name: { flex: 1 },
   none: { paddingHorizontal: SPACE.gutter, paddingVertical: SPACE.m },

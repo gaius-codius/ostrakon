@@ -8,6 +8,7 @@ import { ActionBar } from '../ui/action-bar'
 import { Button, HeaderButton } from '../ui/button'
 import { ICON, Icon, type IconName } from '../ui/icon'
 import { Dot, Group, NoteRow, RefusedNote, StatusLine } from '../ui/notes'
+import { SearchField } from '../ui/search-field'
 import { SwipeRow } from '../ui/swipe-row'
 import { Txt } from '../ui/text'
 import { useToast } from '../ui/toast'
@@ -59,15 +60,6 @@ export default function StylePage() {
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ title: 'Style' }} />
-      <Stack.SearchBar
-        placeholder='Search'
-        placement='integratedButton'
-        allowToolbarIntegration={false}
-        headerIconColor={colour.text}
-        hintTextColor={colour.dim}
-        textColor={colour.text}
-        onChangeText={nothing}
-      />
       <WritingBar places={PLACES} last={last} saved='here' onSave={onSave}>
         <ScrollView contentInsetAdjustmentBehavior='automatic' style={styles.screen} contentContainerStyle={styles.page}>
           {written.length > 0 && (
@@ -97,6 +89,7 @@ export default function StylePage() {
                 <NoteRow isFirst text='check why the cache test is flaky on CI' age='12m' by='you' isQueued onPress={nothing} />
               </SwipeRow>
               <NoteRow text='rename register.tsx helpers once the API settles' age='3h' by='you' onPress={nothing} />
+              <NoteRow text='a search for “cache” marks it in the cache note' words='cache' age='5h' by='you' onPress={nothing} />
               <NoteRow
                 text='Login handler swallows the 401 from refresh, worth a look after this task. The retry wrapper catches it, logs nothing and returns the old session, so the page looks signed in until the next click.'
                 age='1d'
@@ -107,6 +100,10 @@ export default function StylePage() {
             <Group project={null} name='unfiled'>
               <NoteRow isFirst text='the pairing page needs a clearer error' age='4d' by='phone' onPress={nothing} />
             </Group>
+          </Section>
+          <Section name='Search'>
+            <SearchField label='Search notes' value='' onChangeText={nothing} />
+            <SearchField label='Search notes' value='cache' onChangeText={nothing} />
           </Section>
           <Section name='Buttons'>
             <Button kind='primary' label='Scan code' onPress={nothing} />

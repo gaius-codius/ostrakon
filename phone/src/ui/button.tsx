@@ -6,7 +6,7 @@ import { Txt } from './text'
 import { useTheme } from './use-theme'
 
 // The header doesn't grow with the text, so past this its words would be cut.
-const HEADER_GROWTH = 1.5
+export const HEADER_GROWTH = 1.5
 
 type Props = { label: string; onPress: () => void; kind?: 'primary' | 'quiet'; icon?: IconName; isDisabled?: boolean }
 

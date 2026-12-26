@@ -1,6 +1,6 @@
 # Ostrakon design system
 
-Version: 6.11.0
+Version: 6.12.0
 
 What the terminal mod (the pane, the band and the prompt hint, in `plugin/`), the phone's web app (`server/public/`) and the phone app (`phone/`, §10) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the web app, `phone/src/theme.ts` for the phone app. Where a section says "the phone", it means the web app; §10 says what the phone app does.
 
@@ -220,12 +220,12 @@ Strings the surfaces or the docs depend on, each checked word for word in every 
 | `Couldn't copy` | server/public/app.js, phone/src/app/note.tsx | the toast when copying failed |
 | `folded · showing matches` | server/public/app.js, docs/SPEC.md | a folded group during a search |
 | `Only this phone has it.` | server/public/app.js, phone/src/ui/notes.tsx, docs/SPEC.md | under a refused note |
-| `Nothing open` | server/public/index.html, phone/src/app/index.tsx, docs/SPEC.md | the empty inbox |
-| `Your notes land here, sorted by project.` | server/public/index.html, phone/src/app/index.tsx, docs/SPEC.md | under it |
+| `Nothing open` | server/public/index.html, phone/src/ui/note-list.tsx, docs/SPEC.md | the empty inbox |
+| `Your notes land here, sorted by project.` | server/public/index.html, phone/src/ui/note-list.tsx, docs/SPEC.md | under it |
 | `Connect this phone` | server/public/index.html, phone/src/ui/connect.tsx, docs/SPEC.md | first run |
 | `Notes sync through your ostrakon hub.` | server/public/index.html, phone/src/ui/connect.tsx | under it |
 | `Paste a hub token instead` | server/public/index.html, docs/SPEC.md | the folded token form |
-| `Archived and sent notes aren't searched.` | server/public/index.html, docs/SPEC.md | a search with no match |
+| `Archived and sent notes aren't searched.` | server/public/index.html, phone/src/app/search.tsx, docs/SPEC.md | a search with no match |
 | `File under` | server/public/index.html, docs/SPEC.md | the project picker's title |
 | `File as issue` | server/public/app.js, docs/SPEC.md | the sheet action that asks the hub to draft an issue |
 | `in Drafts` | server/public/app.js, docs/SPEC.md | its subtitle once the note has an open request |
@@ -316,7 +316,7 @@ The app for iPhone and Android (`phone/`, built with Expo). It should feel like 
 | Thing | From |
 |---|---|
 | Colours, project colours, symbols, words, swipe distances | ostrakon: §2 to §7, the same as the web app |
-| Font, headers, search field, toolbars, sheets, menus, page transitions, keyboard | the phone |
+| Font, headers, toolbars, sheets, menus, page transitions, keyboard | the phone |
 | Cards, note rows, buttons, spacing, type sizes | this section |
 
 **Use the phone's control when it has one.** Make our own only for what the phone doesn't have: a note row, a project heading, a refused note.
@@ -373,11 +373,14 @@ Text is size / line height / weight.
 | Editor | changing a note's text | Only the text, in the page's size, above the keyboard. Cancel and Save are in the header, and nothing else leaves it. |
 | Actions | what else can be done with the note on the page | One grey bar at the bottom, an icon over a word each: Archive, Move, Mark sent, Copy. Two rows in large text. A note that isn't open has only Move and Copy. Archive and Mark sent go back to the list. |
 | Move to | another project for a note | File under's sheet, by this name. |
+| Search | finding an open note | A page of its own, opened by the button at the top of the list: a field that has the keyboard as it opens, with a clear button, and **Cancel** beside it. The count of matches is above them, and the list and the toast stay above the keyboard. |
+| Search field | search, File under, Move to | Our own, grey, with the icon in it. Its text grows to twice its size at most, so a word still fits. iPhone's can't be used in the header: it doesn't tell the app when it's closed. |
+| Search match | the words that were found, in a row | On `--fresh`, underlined, as in the web app. A match far into a note is shown from just before it, after `…`. |
 | Toast | what an action did | Floats above the bar at the bottom for 5 seconds, 20 with a screen reader, with **Undo** in the accent when it can be undone. |
 | Header button | the way on from a page | A word in the text colour, never the accent; the one that saves is semibold. It grows to 1.5 times at most, since the header doesn't grow. |
 | Status line | the hub can't be reached, the phone isn't connected, or it can't save | Under the title, an icon and a few words in the warning colour, with what's queued. One at a time. While everything works it isn't there. |
 | Connect | no hub yet, or its token no longer works | Two numbered steps, then **Scan code**, then **Enter address and token** as a quiet button. It takes the list's place only while there are no notes to show; otherwise the status line leads to it. |
-| Hub button | the hub's address and state, and Disconnect | At the top of the list. |
+| Hub button, search button | the hub's address and state, and Disconnect; search | At the top of the list. They grow to 1.5 times at most, as header buttons do. |
 | Refused note | a note the hub wouldn't take | The only thing on the error colour. Says why, and `Only this phone has it.` Discard asks first. |
 | Icon | an action, beside its word | Apple's symbols on iPhone, Google's on Android, each named once in `phone/src/ui/icon.tsx`. |
 
@@ -408,6 +411,11 @@ Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing i
 ## 12. Changelog
 
 Newest first. Each entry is a heading `### <version> — <YYYY-MM-DD>`, then one or more `- Change:` lines and one or more `- Why:` lines. The newest entry ends with `Fingerprint: <hash>` of the design values in the code (`bun tools/check-design.ts --fingerprint` prints it). Versions: major when a meaning changes or something goes (a glyph means something else, a colour role moves); minor when something is added; patch for a value tweak or a doc fix. Entries are never removed.
+
+### 6.12.0 — 2026-12-26
+- Change: The phone app searches the open notes. §10 gains the search page and how a match is marked, with the web app's `--fresh`. The search field is ours, no longer the phone's.
+- Why: A note in a long list could only be found by scrolling. iPhone's own field in the header doesn't tell the app when it's closed, which left the list stuck in the search.
+Fingerprint: 3710aad1d01b
 
 ### 6.11.0 — 2026-12-26
 - Change: The phone app archives, moves, copies and marks a note sent. §10 gains the actions bar, Move to and the toast, and a note row's swipe with its values. The accent also marks Undo and the strip under a row about to be archived.
