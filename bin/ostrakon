@@ -27,6 +27,11 @@ usage: ostrakon <command>
                save what comes in on stdin: cmd | ostrakon jot -
   scratch      open the scratch page: a plain-text page in the terminal (ctrl+g keys,
                ctrl+s send as a note, ctrl+q quit; it saves as you type). Needs Linux or macOS
+  mcp          give another coding agent (Codex) the jot, notes and archive tools, over MCP on
+               stdin and stdout; the agent starts it (README)
+  t3           the notes panel in T3 Code: a T3 action runs this in a thread (README)
+                 --setup    print what to put in the action
+                 --serve    run the panel's server in the foreground
   hub          run the hub in the foreground
   sync         keep notes in sync with the hub and the mirror folder while no Claude Code session
                runs, in the foreground (install.sh --sync runs it as a service)
@@ -116,6 +121,9 @@ case ${1:-help} in
     shift
     if [ "${1:-}" = --restart ]; then exec systemctl --user restart ostrakon-sync; fi
     need_bun; exec bun --no-env-file --config=/dev/null "$ROOT/server/sync.ts" sync "$@" ;;
+  # Started by a coding agent, in the project's folder.
+  mcp) need_bun; exec bun --no-env-file --config=/dev/null "$ROOT/server/mcp.ts" ;;
+  t3) shift; need_bun; exec bun --no-env-file --config=/dev/null "$ROOT/server/panel.ts" "$@" ;;
   help | -h | --help) usage ;;
   *) echo "ostrakon: unknown command: $1" >&2; usage >&2; exit 1 ;;
 esac

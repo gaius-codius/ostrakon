@@ -26,6 +26,7 @@ Notes are kept per project, and the pane shows all of them. Syncing between mach
 - **Sync**: two-way sync enabled by multiple methods. Through a small hub, a plain folder, Obsidian or a combination of methods ([Sync](#sync)).
 - **Desktop**: save a note from a key on your desktop, or from a script, without opening Claude Code: `ostrakon jot` ([Notes from the desktop](#notes-from-the-desktop)).
 - **Scratchpad**: a plain-text page in the terminal to think on, where any line can become a note: `ostrakon scratch` ([Terminal scratchpad](#terminal-scratchpad)).
+- **T3 Code**: a notes panel beside the thread, for Claude and Codex ([Notes panel in T3 Code](#notes-panel-in-t3-code)).
 - **Phone**: capture and triage from your phone with the hub's web app, installed to the Home Screen, or send a note from the share sheet or Siri with an iOS Shortcut. The app can also file a note as a GitHub issue: the hub drafts it and files it once you choose **File** ([Filing notes as issues](docs/phone.md#filing-notes-as-issues)).
 
 Notes are plain Markdown files with some YAML. One per note, in `~/.local/share/ostrakon/` by default, so they are yours to read, grep and back up.
@@ -283,6 +284,68 @@ On GNOME or KDE, add it as a custom shortcut in the keyboard settings.
 ### From other apps
 
 A Slack bot, a script or another machine can post to the hub's `/api/jot` with a `source`. The note is yours, and the source is kept as where it came from. See [`docs/phone.md`](docs/phone.md#ios-shortcut-jot-to-ostrakon).
+
+## T3 Code and other agents
+
+### Notes panel in T3 Code
+
+[T3 Code](https://t3.codes) can't show the pane, so ostrakon has a panel for its built-in browser. It works in Claude and Codex threads, in the desktop app.
+
+```sh
+ostrakon t3 --setup
+```
+
+This starts the panel's server and prints what to put in T3 Code under Settings → Projects → **Default actions**. Pick a shortcut there too, such as `alt+n`. Then, in a thread, run the action: your notes open beside it.
+
+- **The `↵` icon, or `t`,** puts a note in the message box. Nothing is sent until you send it.
+- **Several notes:** pick them with the circles or `v`, then **Put in message** or `b`.
+- **Claude threads** mark the notes sent when your message goes out with them. In other threads, press **Mark sent** after putting one in.
+- **A draft already in the message box** stays. T3 Code offers **Replace draft**.
+
+To reach the panel from the message box:
+
+| Keys | What happens |
+|---|---|
+| your action's shortcut | opens the panel, each time in a new tab. If the cursor is in the address bar, `enter` moves the keyboard into the panel |
+| `ctrl+shift+j`, then `enter` | shows the panel again, with the keyboard in it |
+| `f6`, then `enter` | moves the keyboard to it when it's already showing |
+| `shift+f6` | goes back to the message box |
+
+Inside it, the keys are the pane's: `j` `k` move, `⏎` reads the whole note, `t` puts it in the message, `e` edits, `d` archives, `u` undoes, `f` searches, `n` writes a new one. `i` lists them all. It doesn't have send (`s`), move (`m`), history (`h`) or file as an issue (`o`).
+
+- **A new tab carries on from the last one** in that thread: a half-written note, picks and an open edit are still there.
+- **"ostrakon isn't running"** each time you run the action means T3 Code can't find the command. Check that `~/.local/bin` is on your `PATH`, then restart T3 Code.
+- **The address holds a key to your notes** on this machine. Don't put it in a file you share, such as `t3.json`.
+- **It works on this machine's notes** and doesn't sync them itself. An open Claude Code session or the [background sync](#sync-with-no-session-running) does.
+- **The port** is 47913. Set `OSTRAKON_PANEL_PORT` to change it, and run `--setup` again.
+
+### Typed shortcuts in T3 Code
+
+T3 Code loads the mod with your Claude Code settings. In a Claude thread, send these as messages:
+
+| Send | What it does |
+|---|---|
+| `// call the plumber` | saves a note; Claude doesn't see it |
+| `/jot` | lists this project's open notes, numbered |
+| `;2` | gives Claude note 2 from that list, and marks it sent |
+| `;2 and add a test` | the same, with your words under the note |
+
+- **The numbers are the last list's**, so a note saved since doesn't shift them. Send `/jot` again for a new list.
+- **`//` works on one line only.** A pasted block of code that starts with a comment goes to Claude as it is.
+- T3 Code shows the reply to `//` as a notice starting "Prompt dropped by a hook". That's Claude Code's wording: the note is saved.
+
+### Codex and others
+
+`ostrakon mcp` is an MCP server with the three tools Claude has: `jot`, `notes` and `archive`. For Codex, in the terminal or in T3 Code:
+
+```sh
+codex mcp add ostrakon -- ~/.local/bin/ostrakon mcp
+```
+
+- **Any agent that runs MCP servers** can use the same command. Start it in the project's folder: that decides which project the notes go under.
+- **Don't add it to Claude Code** where the mod is loaded, or to T3 Code's own server list, which gives it to Claude too: Claude has these tools already.
+- **Notes it saves are marked as Claude's** (`◆`), whichever agent wrote them.
+- **It doesn't sync.** An open Claude Code session or the [background sync](#sync-with-no-session-running) sends its notes on.
 
 ## Terminal scratchpad
 

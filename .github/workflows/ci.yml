@@ -56,6 +56,20 @@ jobs:
       - run: bun test
         working-directory: scratch
 
+  # The notes panel in T3 Code (panel/): its type-check, and that the committed panel/dist is what its
+  # source builds. Bun is pinned: another version may write the same code differently.
+  panel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - run: bun install --frozen-lockfile && bun run typecheck && bun build.ts --check
+        working-directory: panel
+
   # The phone app (phone/): its type-check, and that it bundles for both phones, the plugin files it
   # imports included.
   phone-app:

@@ -45,6 +45,7 @@ const tealChanged = () => {
   const look = lookWith('teal', '#4cc2b5')
   const files = {
     [FILES.css]: replaced(css, '--teal: #4cc2b4;', '--teal: #4cc2b5;'),
+    [FILES.panel]: replaced(real(FILES.panel), '--teal: #4cc2b4;', '--teal: #4cc2b5;'),
     [FILES.doc]: replaced(doc, '| teal | `#4cc2b4` |', '| teal | `#4cc2b5` |'),
   }
   const { fingerprint } = checkDesign({ look, read: withFiles(files) })
@@ -56,6 +57,11 @@ describe('check-design', () => {
     const result = checkDesign()
     expect(result.problems).toEqual([])
     expect(result.fingerprint).toMatch(/^[0-9a-f]{12}$/)
+  })
+
+  test('a token of the T3 Code panel that differs from the web app’s fails', () => {
+    const panel = replaced(real(FILES.panel), '--teal: #4cc2b4;', '--teal: #4cc2b5;')
+    expect(checkDesign({ read: withFiles({ [FILES.panel]: panel }) }).problems).toEqual(['panel.css --teal (dark) is #4cc2b5, style.css has #4cc2b4'])
   })
 
   test('the phone palette drifting from the pane fails', () => {

@@ -17,6 +17,7 @@ import {
   targetsOf,
   labelsOf,
   linesOf,
+  oneLine,
   ownKeys,
   pageOf,
   parseQuery,
@@ -69,6 +70,9 @@ import {
   waitingProposals,
 } from '../src/turns'
 import type { RunningTurn } from '../src/turns'
+import { fillPathOf, listPathOf, parseFills, parseList } from '../src/t3'
+import { TYPED, listText, listedOf, typedOf } from '../src/typed'
+import type { Typed } from '../src/typed'
 import { HarvestRow, PocketRow, SwitchKey, harvestOf, openerOf, pocketOf } from '../src/ui/band'
 import type { BandHandlers, Drawn } from '../src/ui/band'
 import { BAND_KEY, HINT, JOT_CONTEXT, MS, TEXT, TOAST, WIDTH, toneOf } from '../src/ui/look'
@@ -154,6 +158,8 @@ const pocketOptions = { isOn: true, max: 5 }
 // What the band drew last in the terminal: its keys, typed from the prompt, press what the person
 // sees. The desktop draws the band too, at its own width, so it doesn't count.
 let drawn: Drawn = null
+// The notes the last list numbered, where nothing is drawn (SPEC §4.4): `;2` means the one the person saw.
+let listed: string[] = []
 // Harvest (SPEC §8): off by default; on, each finished turn is reviewed for at most `max` proposals.
 const harvestOptions: { isOn: boolean; max: number; mode: HarvestMode } = { isOn: false, max: 3, mode: DEFAULT_HARVEST_MODE }
 // The turn facts (SPEC §10): the conversation's generation and sequence, the latest prompt's turn
@@ -1490,6 +1496,91 @@ const pressBandKey = async ($: EngineInterface, shown: Drawn, n: number): Promis
   return { text: filled, cursor: filled.length }
 }
 
+// Whether nothing draws this session (`claude -p`, the Agent SDK). A Claude Code that can't say has a
+// display: the pane is tried, as before.
+const isUndrawn = async ($: EngineInterface) => {
+  try {
+    return (await $.session.surfaces()).length === 0
+  } catch {
+    return false
+  }
+}
+
+// T3 Code, while it draws no mods: a person types there, so `//` and `;2` are read from what they
+// send. Any other undrawn session may be a script, whose prompts are never touched.
+const isInT3 = async ($: EngineInterface) => (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 't3-code' && (await isUndrawn($))
+
+// Kept by thread, as well as here: the next message can reach a Claude Code started since (src/t3.ts).
+const listPath = async ($: EngineInterface) => {
+  const thread = await $.env.get('T3CODE_THREAD_ID')
+  return thread ? listPathOf(cacheDirOf((await storeIO($)).env), thread) : undefined
+}
+const keepListed = async ($: EngineInterface, ids: string[]) => {
+  listed = ids
+  const path = await listPath($)
+  if (path === undefined) return
+  const io = await storeIO($)
+  try {
+    await io.mkdirs(path.replace(/\/[^/]+$/, ''))
+    await io.write(path, JSON.stringify(ids))
+  } catch {
+    // The numbers still work for as long as this process runs.
+  }
+}
+const readListed = async ($: EngineInterface) => {
+  const path = await listPath($)
+  if (listed.length > 0 || path === undefined) return listed
+  return parseList(await (await storeIO($)).read(path).catch(() => ''))
+}
+
+const listNotes = async ($: EngineInterface, hasKeys: boolean) => {
+  await store.scan(await storeIO($)).catch(error => reportStorage($, error))
+  const all = Object.values(await read($, notes))
+  const shown = listedOf(all, project.key)
+  if (hasKeys)
+    await keepListed(
+      $,
+      shown.map(note => note.id),
+    )
+  const total = all.filter(note => !note.deleted && note.status === 'open' && note.project?.key === project.key).length
+  return listText(project.name, shown, total, hasKeys)
+}
+
+// What a typed `//` or `;2` comes to: a reply that ends it there, or the note to send in its place.
+const answerTyped = async ($: EngineInterface, typed: Typed): Promise<{ reply: string } | { text: string; note: Fill }> => {
+  if (typed.kind === 'jot') {
+    if (typed.text === '') return { reply: TYPED.noText }
+    try {
+      await createNote($, typed.text, project)
+      return { reply: TYPED.saved(project.name) }
+    } catch (error) {
+      noteProblem($, 'storage', error)
+      return { reply: oneLine(TOAST.failed(messageOf(error))) }
+    }
+  }
+  const ids = await readListed($)
+  if (ids.length === 0) return { reply: TYPED.noList }
+  await store.scan(await storeIO($)).catch(error => reportStorage($, error))
+  const id = ids[typed.n - 1]
+  const note = id === undefined ? undefined : await openNote($, id)
+  if (note === undefined) return { reply: TYPED.noNote(typed.n) }
+  const text = await pocketText($, note)
+  return { text: joined(text, typed.rest), note: { text, ids: [note.id], isQueued: true } }
+}
+
+// What the panel in T3 Code put in this thread's message box (SPEC §9.8), as fills held for this
+// submit. Read once: the next submit is the only one that counts, whether it carries the text or not.
+const takePanelFills = async ($: EngineInterface): Promise<Fill[]> => {
+  const thread = await $.env.get('T3CODE_THREAD_ID')
+  if (!thread) return []
+  const io = await storeIO($)
+  const path = fillPathOf(cacheDirOf(io.env), thread)
+  if (!(await io.exists(path).catch(() => false))) return []
+  const fills = parseFills(await io.read(path).catch(() => ''))
+  await io.remove(path).catch(() => false)
+  return fills.map(fill => ({ ...fill, isQueued: false }))
+}
+
 // The proposals of the last turn still waiting, in the order they were made: none once another
 // prompt started a turn, while a turn runs, or after /clear (SPEC §10). Decided here, at draw time,
 // so a review that lands late needs no check of its own.
@@ -1906,6 +1997,8 @@ export const register: Register = (on, options) => {
     // The draft went in with the command: the hint line no longer reads it as one.
     await update($, isJotDraft, () => false)
     if (text === '') {
+      // T3 Code fails the turn of a mod whose pane asks for the keys, and nothing else undrawn shows one.
+      if (await isUndrawn($)) return { text: await listNotes($, await isInT3($)) }
       const why = await openPane($, 'browse')
       return why === undefined ? {} : { text: `ostrakon: ${why}` }
     }
@@ -1913,8 +2006,9 @@ export const register: Register = (on, options) => {
       await createNote($, text, project)
       await showSaved($)
       // No output row (the hint line says it saved). Claude reads the command all the same, so it
-      // gets a line saying the note is the person's, saved, and needs nothing.
-      return { context: [JOT_CONTEXT] }
+      // gets a line saying the note is the person's, saved, and needs nothing. With no hint line to
+      // say so, the reply does.
+      return { context: [JOT_CONTEXT], ...((await isUndrawn($)) ? { text: TYPED.saved(project.name) } : {}) }
     } catch (error) {
       noteProblem($, 'storage', error)
       return { text: `ostrakon: ${TOAST.failed(messageOf(error))}` }
@@ -1958,7 +2052,24 @@ export const register: Register = (on, options) => {
 
   // A note the pane or band put into the prompt is sent once a submit carrying that text goes in.
   on('prompt.submit', async ($, e, next) => {
-    const fills = e.origin.kind === 'composer' ? (await read($, pane)).fills : []
+    const typed = e.origin.kind === 'sdk' ? typedOf(e.text) : undefined
+    if (typed && (await isInT3($))) {
+      const answer = await answerTyped($, typed)
+      if ('reply' in answer) return { drop: answer.reply }
+      // Sent mid-turn it waits, held as a queued fill until it enters the conversation (session.append).
+      const isQueued = e.turnId !== undefined
+      if (isQueued) await setPane($, current => ({ ...current, fills: [...current.fills, answer.note] }))
+      const sent = await next({ ...e, text: answer.text })
+      if ('drop' in sent && sent.drop) {
+        if (isQueued) await spendFills($, [answer.note.text], true)
+      } else if (!isQueued) await markSent($, answer.note.ids)
+      return sent
+    }
+    if (e.origin.kind === 'sdk' && (await isInT3($))) {
+      const put = await takePanelFills($)
+      if (put.length > 0) await setPane($, current => ({ ...current, fills: [...current.fills, ...put] }))
+    }
+    const fills = e.origin.kind === 'composer' || e.origin.kind === 'sdk' ? (await read($, pane)).fills : []
     // Only the person's next submit after the fills counts: once one goes in, they're spent (a queued
     // one waits for its row), so a later prompt that happens to contain a short note's text never
     // marks it. A dropped submit spends nothing: the retry still counts.
