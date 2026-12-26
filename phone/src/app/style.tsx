@@ -97,6 +97,7 @@ export default function StylePage() {
                 <NoteRow isFirst text='check why the cache test is flaky on CI' age='12m' by='you' isQueued onPress={nothing} />
               </SwipeRow>
               <NoteRow text='rename register.tsx helpers once the API settles' age='3h' by='you' onPress={nothing} />
+              <NoteRow text='a search for “cache” marks it in the cache note' words='cache' age='5h' by='you' onPress={nothing} />
               <NoteRow
                 text='Login handler swallows the 401 from refresh, worth a look after this task. The retry wrapper catches it, logs nothing and returns the old session, so the page looks signed in until the next click.'
                 age='1d'

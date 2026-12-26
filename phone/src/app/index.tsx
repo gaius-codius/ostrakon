@@ -1,11 +1,14 @@
-import { Stack, useRouter } from 'expo-router'
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Stack, useFocusEffect, useRouter } from 'expo-router'
+import { useHeaderHeight } from 'expo-router/react-navigation'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, BackHandler, FlatList, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import type { SearchBarCommands } from 'react-native-screens'
 
 import { ageOf } from '../../../plugin/src/model'
 import { type Group, listOf } from '../list'
 import { archive } from '../notes/actions'
 import { CANT_SAVE, type Shown } from '../notes/store'
+import { matching, wordsOf } from '../search'
 import { SIZE, SPACE } from '../theme'
 import { Button } from '../ui/button'
 import { Connect } from '../ui/connect'
@@ -31,9 +34,9 @@ const itemsOf = (groups: readonly Group[]): Item[] =>
     ...group.rows.map((row, i) => ({ id: row.note.id, group, row, isFirst: i === 0, isLast: i === group.rows.length - 1 })),
   ])
 
-type RowProps = { row: Shown; isFirst: boolean; isLast: boolean; age: string; onOpen: (id: string) => void; onArchive: (id: string) => boolean }
+type RowProps = { row: Shown; isFirst: boolean; isLast: boolean; age: string; words: string; onOpen: (id: string) => void; onArchive: (id: string) => boolean }
 
-const Row = memo(({ row: { note, isQueued }, isFirst, isLast, age, onOpen, onArchive }: RowProps) => (
+const Row = memo(({ row: { note, isQueued }, isFirst, isLast, age, words, onOpen, onArchive }: RowProps) => (
   <CardPiece isFirst={isFirst} isLast={isLast}>
     <SwipeRow onArchive={() => onArchive(note.id)}>
       <NoteRow
@@ -42,6 +45,7 @@ const Row = memo(({ row: { note, isQueued }, isFirst, isLast, age, onOpen, onArc
         age={age}
         by={note.by}
         isQueued={isQueued}
+        words={words}
         onPress={() => onOpen(note.id)}
         onArchive={() => onArchive(note.id)}
       />
@@ -98,14 +102,74 @@ const Empty = () => {
   )
 }
 
+// What a search found, or that nothing did. Read out once the typing rests.
+const Found = ({ typed, groups }: { typed: string; groups: readonly Group[] }) => {
+  const { link, hasAll } = useHub()
+  const count = groups.reduce((sum, group) => sum + group.rows.length, 0)
+  const projects = `${groups.length} project${groups.length === 1 ? '' : 's'}`
+  const text = count > 0 ? `${countOf(count)} in ${projects}` : typed.trim() === '' ? '' : `No open notes match “${typed.trim()}”`
+  const [rested, setRested] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setRested(text), 1000)
+    return () => clearTimeout(timer)
+  }, [text])
+  useAnnounced(rested)
+  // There may be a match among notes that haven't come yet, or nothing open at all.
+  if (text === '' || (count === 0 && link.kind !== 'none' && !hasAll)) return <Empty />
+  if (count > 0)
+    return (
+      <View style={styles.count}>
+        <Txt type='meta' colour='dim' accessibilityLiveRegion='polite'>
+          {text}
+        </Txt>
+      </View>
+    )
+  return (
+    <View style={styles.empty} accessible accessibilityLiveRegion='polite'>
+      <Txt type='label'>{text}</Txt>
+      <Txt colour='dim'>Archived and sent notes aren't searched.</Txt>
+    </View>
+  )
+}
+
 const NotesList = () => {
   const router = useRouter()
+  const { colour } = useTheme()
   const { store } = usePhone()
   const { notes, refused } = useNotes()
   const { link, status } = useHub()
   const now = useNow()
   const list = useMemo(() => listOf(notes), [notes])
-  const items = useMemo(() => itemsOf(list.groups), [list])
+  // What's typed in the search field, or null while there's no search.
+  const [typed, setTyped] = useState<string | null>(null)
+  // The list may fall behind the typing, and then skips to the latest.
+  const asked = useDeferredValue(typed ?? '')
+  const words = wordsOf(asked)
+  const groups = useMemo(() => matching(list.groups, words), [list, words])
+  const items = useMemo(() => itemsOf(groups), [groups])
+  const rows = useRef<FlatList<Item>>(null)
+  const field = useRef<SearchBarCommands>(null)
+  // Android's back button ends the search first; the field's own handling of it isn't asked here.
+  const isSearching = typed !== null
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'android' || !isSearching) return
+      const back = BackHandler.addEventListener('hardwareBackPress', () => {
+        field.current?.cancelSearch()
+        return true
+      })
+      return () => back.remove()
+    }, [isSearching]),
+  )
+  // iPhone's list goes on under the header, so its top is that far above its start.
+  const headerHeight = useHeaderHeight()
+  const top = Platform.OS === 'ios' ? -headerHeight : 0
+  const lastWords = useRef(words)
+  useEffect(() => {
+    if (lastWords.current === words) return
+    lastWords.current = words
+    rows.current?.scrollToOffset({ offset: top, animated: false })
+  }, [words, top])
   const { keep, drop, isKept } = useDraft(store.setDraft)
   const [draft] = useState(() => store.draft())
   const [savedId, setSavedId] = useState<string | null>(null)
@@ -132,36 +196,58 @@ const NotesList = () => {
   const draw = useCallback(
     ({ item: { group, row, isFirst, isLast } }: { item: Item }) =>
       row ? (
-        <Row row={row} isFirst={isFirst} isLast={isLast} age={ageOf(row.note.updated, now)} onOpen={open} onArchive={putAway} />
+        <Row row={row} isFirst={isFirst} isLast={isLast} age={ageOf(row.note.updated, now)} words={words} onOpen={open} onArchive={putAway} />
       ) : (
         <View style={isFirst ? styles.headFirst : styles.head}>
           <GroupHead project={group.key} name={group.name} />
         </View>
       ),
-    [now, open, putAway],
+    [now, words, open, putAway],
   )
   return (
-    <WritingBar
-      places={list.places}
-      last={list.last}
-      draft={draft}
-      onDraft={keep}
-      warning={isKept ? '' : CANT_SAVE}
-      isOffline={status.isOnline === false}
-      saved={savedId === null ? null : savedTo(savedId)}
-      onSave={save}
-    >
-      <FlatList
-        data={items}
-        keyExtractor={item => item.id}
-        renderItem={draw}
-        ListHeaderComponent={Above}
-        ListEmptyComponent={Empty}
-        contentInsetAdjustmentBehavior='automatic'
-        contentContainerStyle={styles.page}
-        style={styles.screen}
+    <>
+      <Stack.SearchBar
+        ref={field}
+        placeholder='Search'
+        placement='integratedButton'
+        allowToolbarIntegration={false}
+        autoCapitalize='none'
+        headerIconColor={colour.text}
+        hintTextColor={colour.dim}
+        textColor={colour.text}
+        onFocus={() => setTyped(was => was ?? '')}
+        // The field empties itself as it closes, which isn't a new search.
+        onChangeText={({ nativeEvent: { text } }) => setTyped(was => (was === null && text === '' ? null : text))}
+        onCancelButtonPress={() => setTyped(null)}
+        onClose={() => setTyped(null)}
       />
-    </WritingBar>
+      <WritingBar
+        isAside={isSearching}
+        places={list.places}
+        last={list.last}
+        draft={draft}
+        onDraft={keep}
+        warning={isKept ? '' : CANT_SAVE}
+        isOffline={status.isOnline === false}
+        saved={savedId === null ? null : savedTo(savedId)}
+        onSave={save}
+      >
+        <FlatList
+          ref={rows}
+          data={items}
+          keyExtractor={item => item.id}
+          renderItem={draw}
+          ListHeaderComponent={isSearching ? <Found typed={asked} groups={groups} /> : Above}
+          ListEmptyComponent={isSearching ? undefined : Empty}
+          keyboardShouldPersistTaps='handled'
+          keyboardDismissMode='on-drag'
+          scrollToOverflowEnabled
+          contentInsetAdjustmentBehavior='automatic'
+          contentContainerStyle={styles.page}
+          style={styles.screen}
+        />
+      </WritingBar>
+    </>
   )
 }
 
@@ -207,6 +293,7 @@ const styles = StyleSheet.create({
   notice: { gap: SPACE.s, paddingBottom: SPACE.s },
   head: { paddingHorizontal: SPACE.xs, paddingTop: SPACE.xl, paddingBottom: SPACE.s },
   headFirst: { paddingHorizontal: SPACE.xs, paddingTop: SPACE.l, paddingBottom: SPACE.s },
+  count: { paddingHorizontal: SPACE.xs },
   empty: { alignItems: 'center', gap: SPACE.xs, paddingVertical: SPACE.xl * 2 },
   action: { width: SIZE.target, height: SIZE.target, alignItems: 'center', justifyContent: 'center' },
 })
