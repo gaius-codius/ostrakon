@@ -17,5 +17,5 @@ export const useDraft = <T>(store: (typed: T) => boolean) => {
       draft.flush()
     }
   }, [draft])
-  return { keep: draft.keep, drop: draft.drop, isKept }
+  return { keep: draft.keep, drop: draft.drop, end: draft.end, isKept }
 }

@@ -20,7 +20,7 @@ const Editor = ({ edit }: { edit: Edit }) => {
   const { store } = usePhone()
   const page = useRef<ComponentRef<typeof View>>(null)
   const { cover, measure } = useKeyboardCover(page)
-  const { keep, drop, isKept } = useDraft(store.setEdit)
+  const { keep, end, isKept } = useDraft(store.setEdit)
   const [text, setText] = useState(edit.text)
   const [failed, setFailed] = useState('')
   const problem = failed !== '' ? failed : isKept ? '' : CANT_SAVE
@@ -38,10 +38,10 @@ const Editor = ({ edit }: { edit: Edit }) => {
   const leave = useCallback(() => {
     if (isDone.current) return
     isDone.current = true
-    drop()
+    end()
     store.setEdit(null)
     router.back()
-  }, [drop, store, router])
+  }, [end, store, router])
   const cancel = useCallback(() => {
     if (!isChanged(edit, text)) return leave()
     Alert.alert('Discard your changes?', undefined, [
@@ -54,10 +54,10 @@ const Editor = ({ edit }: { edit: Edit }) => {
     const saved = saveEdit(store, edit, text)
     if (!saved.ok) return setFailed(saved.reason)
     isDone.current = true
-    drop()
+    end()
     if (!saved.isOwn) return router.back()
     router.dismissTo('/')
-    Alert.alert('Edit kept as a new note', 'The note was changed or deleted in the meantime.')
+    Alert.alert('Edit kept as a new note', "The original has changed, or isn't on this phone.")
   }
   useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {

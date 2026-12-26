@@ -78,6 +78,8 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
 
   let seen: Snapshot | undefined
   const listeners = openListeners()
+  // The stored edit was ended, and couldn't be removed: the next transaction takes it along.
+  let isEditOver = false
 
   // Everything in `work` is kept, or none of it.
   const commit = <T>(work: () => T): T => {
@@ -85,6 +87,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     try {
       db.exec('BEGIN IMMEDIATE')
       try {
+        if (isEditOver) db.run("DELETE FROM meta WHERE key = 'edit'")
         result = work()
         db.exec('COMMIT')
       } catch (error) {
@@ -97,6 +100,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     } catch (error) {
       throw new StorageError(error instanceof Error ? error.message : String(error))
     }
+    isEditOver = false
     seen = undefined
     listeners.tell()
     return result
@@ -277,18 +281,19 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     },
 
     // `shown`: the note as it was when the person started typing. If its text has changed since, or the
-    // note was deleted, what they typed becomes a new note, so neither replaces the other. The stored
+    // note isn't here or is one this app can't read, what they typed becomes a new note, so neither replaces the other. The stored
     // edit goes with it.
     change: (id: string, asked: Change, shown?: Note): Kept => {
       // Saved as it was: not a change to the text.
       const { text: _, ...rest } = asked
-      const change: Change = shown && asked.text !== undefined && asked.text.trim() === shown.text ? rest : asked
+      const change: Change = shown && asked.text !== undefined && asked.text.trim() === shown.text.trim() ? rest : asked
       const said = change.text?.trim()
       if (said === '') return { ok: false, reason: 'Nothing to save' }
       return keep(() => {
         const before = current(id)
         const latest = before?.deleted ? undefined : before
-        if (said !== undefined && shown && (!latest || (latest.text !== shown.text && latest.text !== said))) {
+        const theirs = hubRow(id)
+        if (said !== undefined && shown && (!latest || theirs?.newer || (latest.text !== shown.text && latest.text !== said))) {
           if (isTooLong(said)) return { ok: false, reason: TOO_LONG }
           const own = freshNote(said, change.project === undefined ? (latest ?? shown).project : change.project)
           queue(own)
@@ -297,7 +302,6 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
         }
         if (!latest) return { ok: false, reason: GONE }
         // Measured against the hub's copy, as the hub will.
-        const theirs = hubRow(id)
         if (said !== undefined && isTooLong(said, theirs && parse(theirs.doc).text)) return { ok: false, reason: TOO_LONG }
         if (theirs?.newer) return { ok: false, reason: NEEDS_UPDATE }
         const note = stamped({ ...latest, ...change, text: said ?? latest.text }, latest.updated)
@@ -308,10 +312,19 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     },
 
     // Sends a refused note again, with `text` when it was edited. If the note's text has changed since,
-    // the refused text becomes a new note, so neither replaces the other.
-    retry: (key: number, text?: string): Kept =>
+    // the refused text becomes a new note, so neither replaces the other. `shown`: the note that was
+    // edited, for when its refusal didn't come out of a damaged database.
+    retry: (key: number, text?: string, shown?: Note): Kept =>
       keep(() => {
         const item = refusedRow(key)
+        if (shown && text !== undefined && item?.note.id !== shown.id) {
+          const own = freshNote(text.trim(), shown.project)
+          if (own.text === '') return { ok: false, reason: 'Nothing to save' }
+          if (isTooLong(own.text)) return { ok: false, reason: TOO_LONG }
+          queue(own)
+          set('edit', null)
+          return { ok: true, note: own }
+        }
         if (!item) return { ok: false, reason: GONE }
         const { note, base } = item
         const said = text === undefined ? note.text : text.trim()
@@ -320,7 +333,8 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
         if (isTooLong(said, theirs && parse(theirs.doc).text)) return { ok: false, reason: TOO_LONG }
         // Compared with what was there, not by time: the phone's clock may have been set back.
         const latest = current(note.id)
-        const isSame = !latest || (base !== null && !theirs?.newer && compareNotes(latest, base) === 0)
+        // Without a copy here, it's the same only if the hub never had one.
+        const isSame = latest ? base !== null && !theirs?.newer && compareNotes(latest, base) === 0 : base === null
         const isTextSame = latest && !latest.deleted && !theirs?.newer && (latest.text === base?.text || latest.text === said)
         const again = isSame
           ? stamped({ ...note, text: said }, latest && compareNotes(latest, note) > 0 ? latest.updated : note.updated)
@@ -369,14 +383,16 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
 
     // The edit that was open and not saved, for when the app was killed. False when it couldn't be kept.
     edit: (): Edit | null => {
-      const value = get('edit')
+      const value = isEditOver ? null : get('edit')
       return value === null ? null : (JSON.parse(value) as Edit)
     },
     setEdit: (edit: Edit | null) => {
       try {
         set('edit', edit && JSON.stringify(edit))
+        isEditOver = false
         return true
       } catch {
+        isEditOver ||= edit === null
         return false
       }
     },

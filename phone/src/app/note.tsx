@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { useMemo } from 'react'
-import { ScrollView, StyleSheet, View } from 'react-native'
+import { ScrollView, StyleSheet } from 'react-native'
 
 import { listOf } from '../list'
 import { SPACE } from '../theme'
@@ -16,19 +16,22 @@ import { whenOf } from '../when'
 export default function NoteScreen() {
   const router = useRouter()
   const { id = '' } = useLocalSearchParams<{ id: string }>()
-  const { notes } = useNotes()
+  const { notes, refused } = useNotes()
   const now = useNow()
   const places = useMemo(() => listOf(notes).places, [notes])
   const shown = notes.get(id)
   if (!shown || shown.note.deleted)
     return (
-      <View style={styles.page}>
+      <ScrollView contentInsetAdjustmentBehavior='automatic' contentContainerStyle={styles.page}>
         <Stack.Screen options={{ title: '', headerRight: undefined }} />
         <Refusals id={id} />
-        <Txt colour='dim' accessibilityLiveRegion='polite'>
-          This note is gone.
-        </Txt>
-      </View>
+        {/* A new one the hub refused is only among those. */}
+        {!refused.some(item => item.note.id === id) && (
+          <Txt colour='dim' accessibilityLiveRegion='polite'>
+            This note is gone.
+          </Txt>
+        )}
+      </ScrollView>
     )
   const { note, isQueued } = shown
   const project = note.project?.key ?? null

@@ -8,6 +8,7 @@ const PAUSE_MS = 400
 export const openDraft = <T>(store: (typed: T) => boolean, say: (isKept: boolean) => void, pause = PAUSE_MS) => {
   let waiting: { typed: T } | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
+  let isOver = false
   const flush = () => {
     clearTimeout(timer)
     if (waiting === null) return
@@ -17,6 +18,7 @@ export const openDraft = <T>(store: (typed: T) => boolean, say: (isKept: boolean
   }
   return {
     keep: (typed: T) => {
+      if (isOver) return
       waiting = { typed }
       clearTimeout(timer)
       timer = setTimeout(flush, pause)
@@ -26,6 +28,12 @@ export const openDraft = <T>(store: (typed: T) => boolean, say: (isKept: boolean
       clearTimeout(timer)
       waiting = null
       say(true)
+    },
+    // For good: a key or a correction that arrives as the page goes away isn't stored again.
+    end: () => {
+      clearTimeout(timer)
+      waiting = null
+      isOver = true
     },
     flush,
   }

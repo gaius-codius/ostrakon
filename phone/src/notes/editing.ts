@@ -13,9 +13,9 @@ export const startEdit = (store: Pick<Store, 'edit' | 'snapshot'>, asked: { id?:
   return note && !note.deleted ? { text: note.text, note, refused: asked.refused ?? null } : null
 }
 
-export const isChanged = ({ note }: Edit, text: string) => text.trim() !== note.text
+export const isChanged = ({ note }: Edit, text: string) => text.trim() !== note.text.trim()
 
-// `isOwn`: it changed or was deleted elsewhere meanwhile, so what was typed is a new note.
+// `isOwn`: the note has changed meanwhile, or isn't here, so what was typed is a new note.
 export type Saved = { ok: true; isOwn: boolean } | { ok: false; reason: string }
 
 export const saveEdit = (store: Pick<Store, 'change' | 'retry' | 'setEdit'>, edit: Edit, text: string): Saved => {
@@ -24,6 +24,6 @@ export const saveEdit = (store: Pick<Store, 'change' | 'retry' | 'setEdit'>, edi
     store.setEdit(null)
     return { ok: true, isOwn: false }
   }
-  const kept = edit.refused === null ? store.change(edit.note.id, { text }, edit.note) : store.retry(edit.refused, text)
+  const kept = edit.refused === null ? store.change(edit.note.id, { text }, edit.note) : store.retry(edit.refused, text, edit.note)
   return kept.ok ? { ok: true, isOwn: kept.note.id !== edit.note.id } : kept
 }

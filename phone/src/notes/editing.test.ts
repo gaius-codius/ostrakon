@@ -5,7 +5,7 @@ import { openDraft } from './draft'
 import { isChanged, saveEdit, startEdit } from './editing'
 import { MAIN, openNotes } from './open'
 import { openStore, type Store, TOO_LONG } from './store'
-import { filesIn, memoryStore, noteOf, options, tempDir } from './testing'
+import { bunDb, filesIn, memoryStore, noteOf, options, tempDir } from './testing'
 
 const CC = { key: 'github.com/example/cc', name: 'cc', path: '' }
 const later = (note: Note, more: Partial<Note>): Note => ({ ...note, ...more, updated: new Date(Date.parse(note.updated) + 60_000).toISOString() })
@@ -178,6 +178,7 @@ describe('an edit that was not saved', () => {
     recovered.close()
     const broken = damaged(db => db.run("UPDATE meta SET value = '{\"te' WHERE key IN ('edit', 'draft')"))
     expect([broken.edit(), broken.draft()]).toEqual([null, null])
+    expect(broken.damage()?.isWhole).toBe(false)
     broken.close()
   })
 
@@ -188,5 +189,87 @@ describe('an edit that was not saved', () => {
     store.setEdit({ ...edit, text: 'half' })
     store.moveTo('https://b', true)
     expect(store.edit()).toBeNull()
+  })
+})
+
+describe('an edit that has ended', () => {
+  test('is not stored again by a key that comes late', () => {
+    const { store, edit } = editing()
+    const typing = openDraft(store.setEdit, () => {})
+    typing.keep({ ...edit, text: 'mine' })
+    saveEdit(store, edit, 'mine')
+    typing.end()
+    typing.keep({ ...edit, text: 'mine.' })
+    typing.flush()
+    expect(store.edit()).toBeNull()
+  })
+
+  test('stays ended when the disk is too full to remove it, and goes with the next save', () => {
+    const real = bunDb(':memory:')
+    let isFull = false
+    const store = openStore(
+      {
+        ...real,
+        run: (sql, ...values) => {
+          if (isFull) throw new Error('database or disk is full')
+          return real.run(sql, ...values)
+        },
+      },
+      options(),
+    )
+    const { note, edit } = editing(store)
+    store.setEdit({ ...edit, text: 'half' })
+    isFull = true
+    expect(store.setEdit(null)).toBe(false)
+    expect(startEdit(store, {})).toBeNull()
+    expect(startEdit(store, { id: note.id })?.text).toBe('as it was')
+    isFull = false
+    store.write('another', null)
+    expect(real.all("SELECT value FROM meta WHERE key = 'edit'")).toEqual([])
+  })
+})
+
+describe('an edit whose note is not as it was', () => {
+  test('never takes the place of another refused note', () => {
+    const store = memoryStore()
+    const edit = { text: 'mine', note: noteOf({ project: CC }), refused: 1 }
+    expect(saveEdit(store, edit, 'mine')).toEqual({ ok: true, isOwn: true })
+    expect(refusing(memoryStore(), 'x')).toBe(1)
+    const other = memoryStore()
+    const key = refusing(other, 'other')
+    expect(saveEdit(other, { ...edit, refused: key }, 'mine')).toEqual({ ok: true, isOwn: true })
+    expect(other.snapshot().refused).toMatchObject([{ note: { text: 'other' } }])
+    expect(texts(other)).toEqual(['mine'])
+  })
+
+  test("a refused change to a hub note that isn't here is sent as a new one", () => {
+    const { store, note } = editing()
+    store.change(note.id, { text: 'mine' })
+    store.settle(store.unsent(1, 1e6), { run: 'run-1', notes: [], unread: [], rejected: [{ id: note.id, reason: 'no' }] })
+    const [item] = store.snapshot().refused
+    if (!item) throw new Error('not refused')
+    // As after a recovery, which keeps none of the hub's copies.
+    const recovered = memoryStore()
+    recovered.restore(item)
+    expect(recovered.retry(item.key)).toMatchObject({ ok: true })
+    expect(recovered.unsent(9, 1e6).map(sent => sent.note.id)).not.toContain(note.id)
+  })
+
+  test("one this app can't read by now keeps what was typed as a new note", () => {
+    const { store, note, edit } = editing()
+    store.pulled(store.cursor(), { run: 'run-1', notes: [], unread: [note.id], cursor: store.cursor() + 1 })
+    expect(saveEdit(store, edit, 'mine')).toEqual({ ok: true, isOwn: true })
+    expect(texts(store).sort()).toEqual(['as it was', 'mine'])
+  })
+
+  test('spaces around a note from elsewhere are not a change', () => {
+    const store = memoryStore()
+    const note = noteOf({ text: ' line\n' })
+    pull(store, note)
+    pull(store, note)
+    const edit = startEdit(store, { id: note.id })
+    if (!edit) throw new Error('nothing to edit')
+    expect(isChanged(edit, edit.text)).toBe(false)
+    expect(store.change(note.id, { text: 'line' }, note)).toMatchObject({ ok: true, note: { text: ' line\n' } })
   })
 })
