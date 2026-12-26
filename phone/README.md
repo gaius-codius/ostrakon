@@ -45,6 +45,52 @@ phone/dev.sh down
 2. Google's [command-line tools](https://developer.android.com/studio#command-line-tools-only), unpacked to `~/Android/Sdk/cmdline-tools/latest`.
 3. `sdkmanager platform-tools emulator 'platforms;android-36' 'system-images;android-36;google_apis;x86_64'`.
 
+## Build the app itself
+
+A build runs without Expo Go or a computer beside it. It takes `https://` hubs only.
+
+**For the emulator**, on this computer:
+
+```sh
+(cd phone && bun install)
+phone/dev.sh up
+phone/dev.sh build
+```
+
+It also needs `sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'`, about 2.5 GB. This build is signed with a test key, so don't hand it out.
+
+**For your iPhone**, on a Mac with Xcode 26.4 or later and CocoaPods:
+
+1. Add your Apple account in Xcode's settings, under Accounts.
+2. Connect the iPhone and trust the Mac. Turn on **Developer Mode** on the phone, in Settings under Privacy & Security.
+3. If you're not on the team that owns the app's id, change `ios.bundleIdentifier` in `app.json` to one of your own. Don't commit that.
+4. Find the phone's identifier:
+
+```sh
+xcrun devicectl list devices
+```
+
+5. Build, sign and install, with your team id and that identifier:
+
+```sh
+cd phone
+bun install
+CI=1 bunx expo prebuild --platform ios --clean
+xcodebuild -workspace ios/Ostrakon.xcworkspace -scheme Ostrakon -configuration Release \
+  -destination 'id=<identifier>' -derivedDataPath .expo/ios-build \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+  CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=<team id>
+xcrun devicectl device install app --device <identifier> .expo/ios-build/Build/Products/Release-iphoneos/Ostrakon.app
+```
+
+The first build takes about 20 minutes and uses about 5 GB. If the phone won't open the app, trust your account in Settings under General, VPN & Device Management.
+
+- **"User interaction is not allowed"**: run it in the Mac's own Terminal, not over SSH. Signing needs your unlocked keychain.
+- **"Revoke certificate"**: this Mac has lost the key for its old certificate. Make a new one in Xcode's account settings, under Manage Certificates.
+- **It fails writing its compilation cache**: Xcode's saved locations point at a disk that isn't connected. Connect it, or set them back to the default.
+
+The settings are in `app.json`. `ios/` and `android/` are made from them, so never edit those. `assets/make.sh` draws the icons.
+
 ## Before a pull request
 
 ```sh
