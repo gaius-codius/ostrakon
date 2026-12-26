@@ -295,7 +295,7 @@ A Slack bot, a script or another machine can post to the hub's `/api/jot` with a
 ostrakon t3 --setup
 ```
 
-This starts the panel's server and prints what to put in T3 Code under Settings → Projects → **Default actions**. Pick a shortcut there too, such as `alt+n`. Then, in a thread, run the action: your notes open beside it.
+This starts the panel's server and prints what to put in T3 Code under Settings → Projects → **Default actions**. Turn on **Open preview automatically when this action runs** and leave the other switches off: run on worktree creation, the action can open the panel on the wrong thread. Then, in a thread, run the action: your notes open beside it.
 
 - **The `↵` icon, or `t`,** puts a note in the message box. Nothing is sent until you send it.
 - **Several notes:** pick them with the circles or `v`, then **Put in message** or `b`.
@@ -313,6 +313,8 @@ To reach the panel from the message box:
 
 Inside it, the keys are the pane's: `j` `k` move, `⏎` reads the whole note, `t` puts it in the message, `e` edits, `d` archives, `u` undoes, `f` searches, `n` writes a new one. `i` lists them all. It doesn't have send (`s`), move (`m`), history (`h`) or file as an issue (`o`).
 
+- **T3 Code on another computer**, connected to this one: run `ostrakon t3 --setup` on this one, where your notes and threads are. T3 Code asks before each note goes in the message: choose **Open**. Between two Linux computers, or two Macs, ostrakon can't tell them apart, and the note goes to the T3 Code on this one.
+- **"This site can't be reached"** means the panel's server isn't running. Run `ostrakon t3 --setup` where your notes are, then run the action again.
 - **A new tab carries on from the last one** in that thread: a half-written note, picks and an open edit are still there.
 - **"ostrakon isn't running"** each time you run the action means T3 Code can't find the command. Check that `~/.local/bin` is on your `PATH`, then restart T3 Code.
 - **The address holds a key to your notes** on this machine. Don't put it in a file you share, such as `t3.json`.
