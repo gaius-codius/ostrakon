@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useRef } from 'react'
 import { Platform, Pressable, StyleSheet, View } from 'react-native'
 
 import type { NoteBy, NoteStatus } from '../../../plugin/types'
+import { START_PX } from '../swipe'
 import { RADIUS, SIZE, SPACE } from '../theme'
 import { Button } from './button'
 import { Icon } from './icon'
@@ -78,6 +79,8 @@ type RowProps = { text: string; age: string; by: NoteBy; isQueued?: boolean; isF
 // One note in the list: its text, at most three lines, then where it came from and its age.
 export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, onPress, onArchive }: RowProps) => {
   const { colour } = useTheme()
+  // Where the finger went down. A swipe that wasn't taken for one still ends as a press on a row this wide.
+  const down = useRef<{ x: number; y: number } | null>(null)
   // In a list, that it's queued says more than how old it is.
   const when = isQueued ? '' : age
   const said = text.length > READ_MOST ? `${text.slice(0, READ_MOST).replace(/\s+\S*$/, '')}…` : text
@@ -103,7 +106,16 @@ export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, onPr
       onAccessibilityAction={event => {
         if (event.nativeEvent.actionName === 'archive') onArchive?.()
       }}
-      onPress={onPress}
+      onPressIn={({ nativeEvent: { pageX, pageY } }) => {
+        down.current = { x: pageX, y: pageY }
+      }}
+      onPress={({ nativeEvent: { pageX, pageY } }) => {
+        const from = down.current
+        down.current = null
+        // A screen reader's press has no finger.
+        const hasMoved = from !== null && Math.hypot(pageX - from.x, pageY - from.y) > START_PX
+        if (!hasMoved) onPress()
+      }}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: colour.raised }]}
     >
       {inside}

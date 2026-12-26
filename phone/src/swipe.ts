@@ -2,6 +2,9 @@
 // follows the finger, so they take and return plain values.
 import { MOTION } from './theme'
 
+// How far a finger goes before it's a swipe or a scroll, and no longer a tap.
+export const START_PX = 10
+
 // Which way the finger is heading, and where it last turned.
 export type Finger = { heading: number; turn: number }
 

@@ -5,7 +5,7 @@ import { GestureDetector, usePanGesture } from 'react-native-gesture-handler'
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
 
-import { follow, isArchiving, isPast } from '../swipe'
+import { follow, isArchiving, isPast, START_PX } from '../swipe'
 import { type ColourName, MOTION, SPACE } from '../theme'
 import { Icon } from './icon'
 import { Txt } from './text'
@@ -19,9 +19,6 @@ const Strip = ({ ink }: { ink: ColourName }) => (
     </Txt>
   </View>
 )
-
-// How far a finger goes before it's a swipe, or a scroll.
-const START_PX = 10
 
 // `onArchive` returns whether it was archived; if not, the row comes back.
 type Props = { onArchive: () => boolean; children: ReactNode }
@@ -75,16 +72,17 @@ export const SwipeRow = ({ onArchive, children }: Props) => {
   }, [])
 
   const pan = usePanGesture({
-    // Left only. Mostly up or down is the list's scroll.
-    activeOffsetX: -START_PX,
-    failOffsetX: START_PX,
+    // To the right too, though the row only goes left: otherwise that ends as a tap. Mostly up or
+    // down is the list's scroll.
+    activeOffsetX: [-START_PX, START_PX],
     failOffsetY: [-START_PX, START_PX],
-    onActivate: () => {
+    onActivate: event => {
       'worklet'
       if (isLeaving.value) return
       // The gesture counts from here, and the web app from where the finger went down.
-      from.value = x.value - START_PX
-      finger.value = { heading: -1, turn: from.value }
+      const heading = Math.sign(event.velocityX)
+      from.value = x.value + heading * START_PX
+      finger.value = { heading, turn: from.value }
     },
     onUpdate: event => {
       'worklet'
