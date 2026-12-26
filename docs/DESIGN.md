@@ -1,6 +1,6 @@
 # Ostrakon design system
 
-Version: 6.10.0
+Version: 6.11.0
 
 What the terminal mod (the pane, the band and the prompt hint, in `plugin/`), the phone's web app (`server/public/`) and the phone app (`phone/`, §10) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the web app, `phone/src/theme.ts` for the phone app. Where a section says "the phone", it means the web app; §10 says what the phone app does.
 
@@ -213,8 +213,11 @@ Strings the surfaces or the docs depend on, each checked word for word in every 
 | `A note… will sync when back online` | server/public/app.js, phone/src/ui/writing-bar.tsx, docs/SPEC.md | the field's placeholder offline |
 | `Another…` | server/public/app.js, phone/src/ui/writing-bar.tsx, docs/SPEC.md | the field's placeholder after a save |
 | `unfiled · tap a project to file` | server/public/app.js, docs/SPEC.md | the hint under the chips |
-| `Mark sent` | server/public/app.js, docs/SPEC.md | the sheet action |
-| `used elsewhere; leaves open notes` | server/public/app.js, docs/SPEC.md | its subtitle |
+| `Mark sent` | server/public/app.js, phone/src/app/note.tsx, docs/SPEC.md | the sheet action, and the phone app's |
+| `used elsewhere; leaves open notes` | server/public/app.js, phone/src/app/note.tsx, docs/SPEC.md | its subtitle; the phone app's screen reader hint |
+| `Marked sent` | server/public/app.js, phone/src/notes/actions.ts | the toast after it |
+| `Changed since; not undone` | server/public/app.js, phone/src/notes/actions.ts, docs/SPEC.md | Undo, when the note has changed meanwhile |
+| `Couldn't copy` | server/public/app.js, phone/src/app/note.tsx | the toast when copying failed |
 | `folded · showing matches` | server/public/app.js, docs/SPEC.md | a folded group during a search |
 | `Only this phone has it.` | server/public/app.js, phone/src/ui/notes.tsx, docs/SPEC.md | under a refused note |
 | `Nothing open` | server/public/index.html, phone/src/app/index.tsx, docs/SPEC.md | the empty inbox |
@@ -351,6 +354,9 @@ Text is size / line height / weight.
 | `MOTION.archivePx` | `80` | as `app.js ARCHIVE_PX` (§7) |
 | `MOTION.flickPxPerS` | `500` | as `app.js FLICK_PX_PER_MS`, per second |
 | `MOTION.flickMinPx` | `24` | as `app.js FLICK_MIN_PX` |
+| `MOTION.turnPx` | `4` | as `app.js TURN_PX`: a move this far sets which way the finger is heading |
+| `MOTION.restPxPerS` | `50` | a finger moving back slower than this is still |
+| `MOTION.closeMs` | `160` | an archived row sliding out, and then closing up |
 
 ### Parts
 
@@ -362,9 +368,12 @@ Text is size / line height / weight.
 | File under | every project, from the writing bar | Its search has the keyboard as it opens. `unfiled` is always last. Choosing goes straight back to the note. |
 | Quiet button | everything else | Grey fill, no border. |
 | Project group | a project's notes | Dot and name above one card. Never a card inside a card. |
-| Note row | a note in a list | Three lines of text at most, then where it's from and its age. The whole row opens the note, so it has no arrow or `⋯`. A screen reader reads the start of a long one. |
-| Note page | one note, whole | Its project, the text in `TYPE.reading`, then where it's from and when. Edit is in the header. What the hub wouldn't take of it is above it, as in the list. |
+| Note row | a note in a list | Three lines of text at most, then where it's from and its age. The whole row opens the note, so it has no arrow or `⋯`. A screen reader reads the start of a long one. A swipe left archives it (§7), over a strip that says so and turns to the accent once letting go would do it; a screen reader has Archive among the row's actions. |
+| Note page | one note, whole | Its project, the text in `TYPE.reading`, then where it's from and when. Edit is in the header, and the actions are at the bottom. What the hub wouldn't take of it is above it, as in the list. |
 | Editor | changing a note's text | Only the text, in the page's size, above the keyboard. Cancel and Save are in the header, and nothing else leaves it. |
+| Actions | what else can be done with the note on the page | One grey bar at the bottom, an icon over a word each: Archive, Move, Mark sent, Copy. Two rows in large text. A note that isn't open has only Move and Copy. Archive and Mark sent go back to the list. |
+| Move to | another project for a note | File under's sheet, by this name. |
+| Toast | what an action did | Floats above the bar at the bottom for 5 seconds, 20 with a screen reader, with **Undo** in the accent when it can be undone. |
 | Header button | the way on from a page | A word in the text colour, never the accent; the one that saves is semibold. It grows to 1.5 times at most, since the header doesn't grow. |
 | Status line | the hub can't be reached, the phone isn't connected, or it can't save | Under the title, an icon and a few words in the warning colour, with what's queued. One at a time. While everything works it isn't there. |
 | Connect | no hub yet, or its token no longer works | Two numbered steps, then **Scan code**, then **Enter address and token** as a quiet button. It takes the list's place only while there are no notes to show; otherwise the status line leads to it. |
@@ -372,13 +381,13 @@ Text is size / line height / weight.
 | Refused note | a note the hub wouldn't take | The only thing on the error colour. Says why, and `Only this phone has it.` Discard asks first. |
 | Icon | an action, beside its word | Apple's symbols on iPhone, Google's on Android, each named once in `phone/src/ui/icon.tsx`. |
 
-**The accent** is for the primary button, the edge of an open writing bar, the text cursor and `◆`. Nothing else, so it keeps meaning "act" or "from Claude".
+**The accent** is for the primary button, the edge of an open writing bar, the strip under a row about to be archived, Undo, the text cursor and `◆`. Nothing else, so it keeps meaning "act" or "from Claude".
 
 ### Where the two phones differ
 
 | Thing | iPhone | Android |
 |---|---|---|
-| File under | a sheet over the list | covers the list, under the header |
+| File under, Move to | a sheet over the page | covers the page, under the header |
 | Card corners | 22 | 16 |
 | Page title | small and centred, never a large title (scrolling a list under one can hang the app) | Android's own header |
 
@@ -399,6 +408,11 @@ Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing i
 ## 12. Changelog
 
 Newest first. Each entry is a heading `### <version> — <YYYY-MM-DD>`, then one or more `- Change:` lines and one or more `- Why:` lines. The newest entry ends with `Fingerprint: <hash>` of the design values in the code (`bun tools/check-design.ts --fingerprint` prints it). Versions: major when a meaning changes or something goes (a glyph means something else, a colour role moves); minor when something is added; patch for a value tweak or a doc fix. Entries are never removed.
+
+### 6.11.0 — 2026-12-26
+- Change: The phone app archives, moves, copies and marks a note sent. §10 gains the actions bar, Move to and the toast, and a note row's swipe with its values. The accent also marks Undo and the strip under a row about to be archived.
+- Why: Notes could be read and edited on the phone, but not put away.
+Fingerprint: c783747084a8
 
 ### 6.10.0 — 2026-12-26
 - Change: The phone app opens a note on its own page and edits it there. §10 gains the note page, the editor and header buttons; a note row is always a button; a refused note has Edit, and shows on its note's page too.

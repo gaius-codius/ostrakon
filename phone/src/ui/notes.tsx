@@ -73,10 +73,10 @@ export const NoteFrom = (props: FromProps) => {
 // About what three lines hold. The rest is read on the note's own page.
 const READ_MOST = 200
 
-type RowProps = { text: string; age: string; by: NoteBy; isQueued?: boolean; isFirst?: boolean; onPress?: () => void }
+type RowProps = { text: string; age: string; by: NoteBy; isQueued?: boolean; isFirst?: boolean; onPress?: () => void; onArchive?: () => void }
 
 // One note in the list: its text, at most three lines, then where it came from and its age.
-export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, onPress }: RowProps) => {
+export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, onPress, onArchive }: RowProps) => {
   const { colour } = useTheme()
   // In a list, that it's queued says more than how old it is.
   const when = isQueued ? '' : age
@@ -99,6 +99,10 @@ export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, onPr
     <Pressable
       accessibilityRole='button'
       accessibilityLabel={label}
+      accessibilityActions={onArchive && [{ name: 'archive', label: 'Archive' }]}
+      onAccessibilityAction={event => {
+        if (event.nativeEvent.actionName === 'archive') onArchive?.()
+      }}
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: colour.raised }]}
     >

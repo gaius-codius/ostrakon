@@ -64,5 +64,6 @@ export const RADIUS = { card: 22, cardAndroid: 16, control: 12, pill: 999 } as c
 // Heights and widths of things that are tapped or drawn at one size.
 export const SIZE = { target: 44, button: 48, icon: 22, iconSmall: 18, dot: 10 } as const
 
-// The swipe's numbers are the web app's (DESIGN.md §7).
-export const MOTION = { archivePx: 80, flickPxPerS: 500, flickMinPx: 24 } as const
+// The swipe's numbers are the web app's (DESIGN.md §7). `restPxPerS`: a finger moving back slower than
+// this is still. `closeMs`: how long a row takes to slide out, and then to close up.
+export const MOTION = { archivePx: 80, flickPxPerS: 500, flickMinPx: 24, turnPx: 4, restPxPerS: 50, closeMs: 160 } as const
