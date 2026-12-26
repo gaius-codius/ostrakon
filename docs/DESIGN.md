@@ -1,6 +1,6 @@
 # Ostrakon design system
 
-Version: 6.9.0
+Version: 6.10.0
 
 What the terminal mod (the pane, the band and the prompt hint, in `plugin/`), the phone's web app (`server/public/`) and the phone app (`phone/`, §10) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the web app, `phone/src/theme.ts` for the phone app. Where a section says "the phone", it means the web app; §10 says what the phone app does.
 
@@ -204,7 +204,7 @@ Strings the surfaces or the docs depend on, each checked word for word in every 
 | `all projects` | plugin/src/model.ts, docs/SPEC.md | the footer's `ctrl+s` in this project's scope |
 | `this project` | plugin/src/model.ts, plugin/src/ui/pane.tsx, docs/SPEC.md | the footer's `ctrl+s` in scope all, and the search row's scope |
 | `symbols` | plugin/src/ui/look.ts, docs/SPEC.md | the key sheet's heading over the row markers |
-| `This note is gone.` | plugin/src/ui/look.ts, docs/SPEC.md | the reader once its note is deleted: `This note is gone. ⏎ back` |
+| `This note is gone.` | plugin/src/ui/look.ts, phone/src/app/note.tsx, phone/src/app/edit.tsx, docs/SPEC.md | the pane's reader (`This note is gone. ⏎ back`) and the phone app's page, once the note is deleted |
 | `Archived · u undo` | plugin/src/ui/look.ts, docs/SPEC.md | the pane's archive toast |
 | `Please look at these notes from my ostrakon:` | plugin/src/ui/look.ts, docs/SPEC.md | the bundle's first line |
 | `· waiting to sync` | server/public/app.js, phone/src/ui/writing-bar.tsx | after Save, until the hub has the note |
@@ -362,7 +362,10 @@ Text is size / line height / weight.
 | File under | every project, from the writing bar | Its search has the keyboard as it opens. `unfiled` is always last. Choosing goes straight back to the note. |
 | Quiet button | everything else | Grey fill, no border. |
 | Project group | a project's notes | Dot and name above one card. Never a card inside a card. |
-| Note row | a note in a list | Three lines of text at most, then where it's from and its age. The whole row opens the note, so it has no arrow or `⋯`. Until there's a page to open, it's plain text, not a button that's off. |
+| Note row | a note in a list | Three lines of text at most, then where it's from and its age. The whole row opens the note, so it has no arrow or `⋯`. A screen reader reads the start of a long one. |
+| Note page | one note, whole | Its project, the text in `TYPE.reading`, then where it's from and when. Edit is in the header. What the hub wouldn't take of it is above it, as in the list. |
+| Editor | changing a note's text | Only the text, in the page's size, above the keyboard. Cancel and Save are in the header, and nothing else leaves it. |
+| Header button | the way on from a page | A word in the text colour, never the accent; the one that saves is semibold. It grows to 1.5 times at most, since the header doesn't grow. |
 | Status line | the hub can't be reached, the phone isn't connected, or it can't save | Under the title, an icon and a few words in the warning colour, with what's queued. One at a time. While everything works it isn't there. |
 | Connect | no hub yet, or its token no longer works | Two numbered steps, then **Scan code**, then **Enter address and token** as a quiet button. It takes the list's place only while there are no notes to show; otherwise the status line leads to it. |
 | Hub button | the hub's address and state, and Disconnect | At the top of the list. |
@@ -396,6 +399,11 @@ Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing i
 ## 12. Changelog
 
 Newest first. Each entry is a heading `### <version> — <YYYY-MM-DD>`, then one or more `- Change:` lines and one or more `- Why:` lines. The newest entry ends with `Fingerprint: <hash>` of the design values in the code (`bun tools/check-design.ts --fingerprint` prints it). Versions: major when a meaning changes or something goes (a glyph means something else, a colour role moves); minor when something is added; patch for a value tweak or a doc fix. Entries are never removed.
+
+### 6.10.0 — 2026-12-26
+- Change: The phone app opens a note on its own page and edits it there. §10 gains the note page, the editor and header buttons; a note row is always a button; a refused note has Edit, and shows on its note's page too.
+- Why: Notes could be written on the phone but not read whole or corrected.
+Fingerprint: e021ff4ee51b
 
 ### 6.9.0 — 2026-12-26
 - Change: The phone app has its first screens: the notes list, Connect, scanning a code, an address form and Hub. §10 gains Connect and the hub button, and the offline line becomes the status line, which also says when the phone isn't connected or can't save. The phone app's files join the copy table (§6). The style page is no longer the first screen.

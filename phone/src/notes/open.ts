@@ -3,7 +3,7 @@
 // so being killed, or a full disk, at any step leaves one or the other to open.
 import type { Note } from '../../../plugin/types'
 import type { Db } from './db'
-import { openStore, type Refused, type Store, type StoreOptions } from './store'
+import { type Edit, openStore, type Refused, type Store, type StoreOptions } from './store'
 
 // The database's folder, by name, with its -wal and -shm files in it.
 export type Files = {
@@ -72,6 +72,18 @@ const noteOf = (doc: string | null) => {
   }
 }
 
+// What was being typed, as it was stored, if it still has its shape: one that hasn't would stop the
+// app from opening.
+const typedOf = (db: Db, key: 'draft' | 'edit') => {
+  try {
+    const value = db.all<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)[0]?.value ?? null
+    if (value === null) return { value, isWhole: true }
+    const typed = JSON.parse(value) as Partial<Edit> | null
+    if (typeof typed?.text === 'string' && (key === 'draft' || noteOf(JSON.stringify(typed.note ?? null)))) return { value, isWhole: true }
+  } catch {}
+  return { value: null, isWhole: false }
+}
+
 const quietly = (work: () => void) => {
   try {
     work()
@@ -79,20 +91,25 @@ const quietly = (work: () => void) => {
 }
 
 const salvage = (db: Db | undefined) => {
-  if (!db) return { saved: { outbox: [], refused: [], address: null, draft: null }, damage: { kept: 0, isWhole: false } }
+  if (!db) return { saved: { outbox: [], refused: [], address: null, draft: null, edit: null }, damage: { kept: 0, isWhole: false } }
   const outbox = rowsOf<Row>(db, 'seq AS at, doc', 'outbox')
   const refused = rowsOf<Row & { reason: string | null; base: string | null }>(db, 'key AS at, doc, reason, base', 'refused')
+  const [draft, edit] = [typedOf(db, 'draft'), typedOf(db, 'edit')]
   const saved = {
     outbox: outbox.rows.map(row => noteOf(row.doc)).filter(note => note !== null),
-    refused: refused.rows.flatMap(({ doc, reason, base }): Omit<Refused, 'key'>[] => {
+    refused: refused.rows.flatMap(({ at, doc, reason, base }): Refused[] => {
       const note = noteOf(doc)
-      return note ? [{ note, reason: String(reason ?? ''), base: noteOf(base) }] : []
+      return note ? [{ key: at, note, reason: String(reason ?? ''), base: noteOf(base) }] : []
     }),
     address: metaOf(db, 'address'),
-    draft: metaOf(db, 'draft'),
+    draft: draft.value,
+    edit: edit.value,
   }
   const kept = saved.outbox.length + saved.refused.length
-  return { saved, damage: { kept, isWhole: outbox.isWhole && refused.isWhole && kept === outbox.rows.length + refused.rows.length } }
+  return {
+    saved,
+    damage: { kept, isWhole: outbox.isWhole && refused.isWhole && draft.isWhole && edit.isWhole && kept === outbox.rows.length + refused.rows.length },
+  }
 }
 
 // Throws when the notes can't be opened (a full disk, or a database from a newer app). Nothing is

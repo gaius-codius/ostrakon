@@ -4,7 +4,7 @@ import { ScrollView, StyleSheet, View } from 'react-native'
 
 import type { Place } from '../places'
 import { type ColourName, SPACE, TYPE, type TypeName } from '../theme'
-import { Button } from '../ui/button'
+import { Button, HeaderButton } from '../ui/button'
 import { ICON, Icon, type IconName } from '../ui/icon'
 import { Dot, Group, NoteRow, RefusedNote, StatusLine } from '../ui/notes'
 import { Txt } from '../ui/text'
@@ -83,6 +83,7 @@ export default function StylePage() {
           <RefusedNote
             text='Full log from the failed deploy, to go through on Monday: step 1 of 48, pulling the base image'
             reason='too long: a note holds at most 64 KB'
+            onEdit={nothing}
             onRetry={nothing}
             onDiscard={nothing}
           />
@@ -107,6 +108,11 @@ export default function StylePage() {
             <Button label='Edit' icon='edit' onPress={nothing} />
             <Button label='Retry' onPress={nothing} />
             <Button label='Retry' isDisabled onPress={nothing} />
+          </View>
+          <View style={styles.wrap}>
+            <HeaderButton label='Cancel' onPress={nothing} />
+            <HeaderButton label='Save' isStrong onPress={nothing} />
+            <HeaderButton label='Save' isStrong isDisabled onPress={nothing} />
           </View>
         </Section>
         <Section name='Text'>
