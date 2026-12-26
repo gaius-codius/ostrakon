@@ -583,7 +583,9 @@ const App = () => {
       <div className='empty'>
         <h2>{why.status === 401 ? 'This address has no key, or an old one' : 'This page isn’t tied to a thread'}</h2>
         <p>
-          {why.status === 401 ? 'Run ostrakon t3 --setup, and put its address in the T3 action.' : 'Close this tab and run the Notes action in the thread.'}
+          {why.status === 401
+            ? 'On the computer this thread runs on, run ostrakon t3 --setup. Put the preview URL it prints in the T3 Code action.'
+            : 'Close this tab and run the Notes action in the thread.'}
         </p>
       </div>
     )

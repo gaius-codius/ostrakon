@@ -12,6 +12,7 @@
 // reach the port, and so can any web page.
 
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 
 import manifest from '../plugin/.claude-plugin/plugin.json'
@@ -368,7 +369,9 @@ const register = async (home: string, env: Env) => {
 const setup = async (home: string, env: Env) => {
   // Up before the action's first run, which opens the page before it can start this.
   await start(home, env, portOf(env))
-  console.log(`In T3 Code: Settings → Projects → Default actions → Add action.
+  console.log(`For T3 Code threads that run on this computer, ${hostname()}.
+
+In T3 Code: Settings → Projects → Default actions → Add action.
 
   Name         Notes
   Keybinding   your choice, such as alt+n
@@ -380,7 +383,7 @@ const setup = async (home: string, env: Env) => {
 
 Running it on worktree creation can open the panel on the wrong thread.
 
-The address holds the key to your notes on this machine: don't put it in a file you share, such as t3.json.`)
+The preview URL holds the key to your notes on ${hostname()}: don't put it in a file you share, such as t3.json.`)
 }
 
 if (import.meta.main) {
