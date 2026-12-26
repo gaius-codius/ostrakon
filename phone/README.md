@@ -45,6 +45,21 @@ phone/dev.sh down
 2. Google's [command-line tools](https://developer.android.com/studio#command-line-tools-only), unpacked to `~/Android/Sdk/cmdline-tools/latest`.
 3. `sdkmanager platform-tools emulator 'platforms;android-36' 'system-images;android-36;google_apis;x86_64'`.
 
+## Build the app itself
+
+A build runs without Expo Go or a computer beside it. It takes `https://` hubs only.
+
+**For the emulator**, on this computer:
+
+```sh
+phone/dev.sh up
+phone/dev.sh build
+```
+
+It also needs `sdkmanager 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'`, about 2 GB. This build is signed with a test key, so don't hand it out.
+
+The settings are in `app.json`. `ios/` and `android/` are made from them, so never edit those. `assets/make.sh` draws the icons.
+
 ## Before a pull request
 
 ```sh

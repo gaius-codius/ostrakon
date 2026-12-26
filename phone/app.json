@@ -6,13 +6,63 @@
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
-    "icon": "../server/public/icon-512.png",
-    "ios": { "bundleIdentifier": "io.github.gaiuscodius.ostrakon" },
-    "android": { "package": "io.github.gaiuscodius.ostrakon" },
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "io.github.gaiuscodius.ostrakon",
+      "config": {
+        "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false,
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "android": {
+      "package": "io.github.gaiuscodius.ostrakon",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon-android.png",
+        "monochromeImage": "./assets/icon-android-mono.png",
+        "backgroundColor": "#141416"
+      },
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ]
+    },
     "plugins": [
       "expo-router",
       "expo-sqlite",
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "imageWidth": 140,
+          "backgroundColor": "#f6f5f2",
+          "dark": {
+            "image": "./assets/splash.png",
+            "backgroundColor": "#141416"
+          }
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
       [
         "expo-camera",
         {
@@ -22,6 +72,8 @@
         }
       ]
     ],
-    "experiments": { "typedRoutes": false }
+    "experiments": {
+      "typedRoutes": false
+    }
   }
 }

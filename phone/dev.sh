@@ -2,6 +2,7 @@
 # Runs the phone app in a headless Android emulator, in Expo Go, to look at a change.
 #   phone/dev.sh up              start the emulator (made on first use) and wait for it
 #   phone/dev.sh app [route]     start the dev server if needed, and open the app (at a route)
+#   phone/dev.sh build           build the real app, without Expo Go, and install and open it (slow at first)
 #   phone/dev.sh ui              list what's on screen with where to tap; ui tap|wait <text>
 #   phone/dev.sh shot <name>     save a screenshot and print its path
 #   phone/dev.sh look <light|dark> [text scale]   e.g. look dark 2.0
@@ -16,6 +17,7 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export JAVA_HOME EXPO_NO_TELEMETRY=1
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
 AVD=ostrakon
+APP=io.github.gaiuscodius.ostrakon
 IMAGE='system-images;android-36;google_apis;x86_64'
 # Not Expo's 8081, nor the emulator's default 5554, so another project's can run beside it.
 PORT=8097
@@ -61,6 +63,18 @@ case "${1:-}" in
     adb shell am start -a android.intent.action.VIEW -d "'$url'" >/dev/null
     echo "opened ${route:-the app}"
     ;;
+  build)
+    is_booted || die "no emulator: phone/dev.sh up"
+    echo "building; follow it in $OUT/build.log"
+    # From nothing each time, so a changed app.json always counts.
+    { CI=1 node_modules/.bin/expo prebuild --platform android --clean --no-install &&
+      (cd android && nice -n 15 ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --max-workers=6 --no-daemon --console=plain); } \
+      >"$OUT/build.log" 2>&1 || die "the build failed; see $OUT/build.log"
+    adb install -r android/app/build/outputs/apk/release/app-release.apk >/dev/null
+    adb logcat -c
+    adb shell am start -n "$APP/.MainActivity" >/dev/null
+    echo "installed and opened $APP"
+    ;;
   ui)
     list() {
       adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
@@ -101,5 +115,5 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
     adb emu kill >/dev/null 2>&1 || true
     rm -f "$OUT/metro.pid" "$OUT/emulator.pid"
     ;;
-  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
