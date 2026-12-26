@@ -70,7 +70,7 @@ export const threadOf = (): Promise<string> => {
 }
 
 export const notesOf = (thread: string) => call<Board>(`/api/notes?thread=${encodeURIComponent(thread)}`)
-export const put = (thread: string, ids: string[]) => call('/api/put', { thread, ids })
+export const put = (thread: string, ids: string[]) => call<{ link?: string }>('/api/put', { thread, ids })
 export const jot = (thread: string, text: string) => call<{ note: Note }>('/api/jot', { thread, text })
 export const change = (thread: string, note: Note, edit: { status?: NoteStatus; text?: string }) =>
   call<{ note: Note }>('/api/change', { thread, id: note.id, seen: note.updated, ...edit })

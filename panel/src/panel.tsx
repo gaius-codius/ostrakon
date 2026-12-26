@@ -222,18 +222,22 @@ const Panel = ({ thread, board, refresh }: { thread: string; board: Board; refre
     })
   const putIn = (targets: Note[]) =>
     run(async () => {
+      let isAsked = false
       try {
-        await put(
+        const { link } = await put(
           thread,
           targets.map(note => note.id),
         )
+        // T3 Code is on another computer than the notes: only this page can open it there, and T3 asks first.
+        if (link !== undefined) location.assign(link)
+        isAsked = link !== undefined
       } catch (error) {
         if (!(error instanceof Refused) || error.prompt === undefined) throw error
         return { text: `${error.message}. ${(await copy(error.prompt)) ? 'Copied: paste it instead' : 'Couldn’t copy'}` }
       }
       setPicks([])
       return {
-        text: 'Passed to T3 Code. shift+f6 goes to it',
+        text: isAsked ? 'Choose Open, and T3 Code puts it in the message' : 'Passed to T3 Code. shift+f6 goes to it',
         label: 'Mark sent',
         act: () => setStatus(targets, 'sent', 'Marked sent'),
         ids: targets.map(note => note.id),

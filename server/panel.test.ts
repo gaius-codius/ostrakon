@@ -8,7 +8,7 @@ import { parseNote } from '../plugin/src/frontmatter'
 import { cacheDirOf } from '../plugin/src/store'
 import { fillPathOf, parseFills } from '../plugin/src/t3'
 import type { Note } from '../plugin/types'
-import { createPanel, keyOf, promptLink } from './panel'
+import { createPanel, isElsewhere, keyOf, promptLink } from './panel'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -231,4 +231,32 @@ test('never gives the key to another program on its port', async () => {
   await other.stop(true)
   expect(said).toContain('another program uses port')
   expect(asked).toEqual(['/healthz '])
+})
+
+const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
+const LINUX = MAC.replace('Macintosh; Intel Mac OS X 10_15_7', 'X11; Linux x86_64')
+const WINDOWS = MAC.replace('Macintosh; Intel Mac OS X 10_15_7', 'Windows NT 10.0; Win64; x64')
+
+test('tells a page on another computer by its system, and takes one it can’t place as this one', () => {
+  expect(isElsewhere(MAC, 'linux')).toBe(true)
+  expect(isElsewhere(WINDOWS, 'linux')).toBe(true)
+  expect(isElsewhere(LINUX, 'darwin')).toBe(true)
+  expect(isElsewhere(LINUX, 'linux')).toBe(false)
+  expect(isElsewhere(MAC, 'darwin')).toBe(false)
+  expect(isElsewhere('', 'linux')).toBe(false)
+  expect(isElsewhere(MAC, 'freebsd')).toBe(false)
+})
+
+test('for a page on another computer, gives it the link and opens nothing here', async () => {
+  const { env, home, opened, call, register, jot } = setUp()
+  await register()
+  const note = await jot('from the laptop')
+  const agent = process.platform === 'darwin' ? LINUX : MAC
+  const { status, body } = await call('/api/put', { thread: THREAD, ids: [note.id] }, { 'user-agent': agent })
+  expect(status).toBe(200)
+  expect(body).toEqual({ link: promptLink({ environment: 'env-1', thread: THREAD }, note.text) } as never)
+  expect(opened).toEqual([])
+  // The mod still marks it sent: the thread runs here.
+  const fills = parseFills(readFileSync(fillPathOf(cacheDirOf({ home, cache: env.OSTRAKON_CACHE }), THREAD), 'utf8'))
+  expect(fills.map(fill => fill.ids)).toEqual([[note.id]])
 })
