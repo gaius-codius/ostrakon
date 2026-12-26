@@ -37,9 +37,6 @@ export type JotDeps = {
   fetch: (url: string, init: RequestInit) => Promise<Response>
   // Read only for `-`: a caller that leaves stdin open (a hotkey daemon) would otherwise hang jot.
   stdin?: () => ReadableStream<Uint8Array>
-  // Told once the note's file is in place, before the hub post: the scratchpad's ctrl+q waits only
-  // for this, since a session sends a note the hub missed later.
-  written?: () => void
 }
 
 export type Settings = { envDir?: string; envCache?: string; notesDir?: string; mirrorDir?: string; hubUrl?: string; hubToken?: string }
@@ -139,7 +136,7 @@ const rememberUsed = (home: string, env: JotDeps['env'], settings: Settings, dir
 
 // The projects the notes here know, each as its newest live note has it. Copies of one note (a
 // sync's conflict copy) are merged first, as the store does, so a losing copy's project doesn't count.
-export const knownProjects = (dir: string): NoteProject[] => {
+const knownProjects = (dir: string): NoteProject[] => {
   const newest = new Map<string, { project: NoteProject; updated: string }>()
   const read: Note[] = []
   let names: string[] = []
@@ -264,19 +261,14 @@ const sendToHub = async (deps: JotDeps, url: string, token: string, note: Note) 
   }
 }
 
-// A project already picked by its exact key, with its label, for a caller that has one (the
-// scratchpad's starting folder): no name matching, which could pick another project whose label or
-// key matches it case-insensitively. A --project in the args goes over it.
-export type Filed = { project: NoteProject; label: string }
-
 // Saves one note; resolves what to print and the exit code.
-export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise<{ out: string[]; err: string[]; code: number }> => {
+export const jot = async (args: string[], deps: JotDeps): Promise<{ out: string[]; err: string[]; code: number }> => {
   const parsed = parseArgs(args)
   if ('error' in parsed) return { out: [], err: [`ostrakon jot: ${parsed.error}`, USAGE], code: 2 }
   const selection = 'selection' in parsed
   const read = 'stdin' in parsed ? await fromStdin(deps, selection ? 'nothing selected' : 'nothing to save') : { text: parsed.text }
   if ('error' in read) return { out: [], err: [`ostrakon jot: ${read.error}`], code: 1 }
-  // Every source: argv and the scratchpad's sends too, not only stdin.
+  // Every source: argv too, not only stdin.
   if (read.text.includes('\0')) return { out: [], err: ["ostrakon jot: that isn't text"], code: 1 }
   if (isTooLong(read.text)) return { out: [], err: [`ostrakon jot: ${TOO_LONG}`], code: 1 }
   const file = settingsFileOf(deps.home, deps.env)
@@ -288,8 +280,8 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
   }
   const dir = notesDirOf(deps.home, deps.env, settings)
 
-  let project: NoteProject | null = filed?.project ?? null
-  let label = filed?.label ?? ''
+  let project: NoteProject | null = null
+  let label = ''
   if (parsed.project !== undefined) {
     const projects = knownProjects(dir)
     const ctx = { now: deps.now, current: { key: '', name: '', path: '' }, labels: labelsOf(projects) }
@@ -339,10 +331,6 @@ export const jot = async (args: string[], deps: JotDeps, filed?: Filed): Promise
     return { out: [], err: [`ostrakon jot: couldn't save to ${dir}: ${error instanceof Error ? error.message : String(error)}`], code: 1 }
   }
 
-  // The note is saved whatever the caller does with this: a throw mustn't read as not saved.
-  try {
-    deps.written?.()
-  } catch {}
   const saved = project === null ? 'Saved.' : `Saved to ${label}.`
   const out = selection ? [saved, previewOf(note.text)] : [saved]
   // The URL and token as a pair, from one place: the settings' token never goes to the env's URL.
