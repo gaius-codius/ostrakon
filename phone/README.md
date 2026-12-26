@@ -56,23 +56,33 @@ phone/dev.sh up
 phone/dev.sh build
 ```
 
-It also needs `sdkmanager 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'`, about 2 GB. This build is signed with a test key, so don't hand it out.
+It also needs `sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'`, about 2.5 GB. This build is signed with a test key, so don't hand it out.
 
-**For your iPhone**, on a Mac with Xcode 26.4 or later, CocoaPods, and your Apple account added in Xcode's settings:
+**For your iPhone**, on a Mac with Xcode 26.4 or later and CocoaPods:
+
+1. Add your Apple account in Xcode's settings, under Accounts.
+2. Connect the iPhone and trust the Mac. Turn on **Developer Mode** on the phone, in Settings under Privacy & Security.
+3. If you're not on the team that owns the app's id, change `ios.bundleIdentifier` in `app.json` to one of your own. Don't commit that.
+4. Find the phone's identifier:
+
+```sh
+xcrun devicectl list devices
+```
+
+5. Build, sign and install, with your team id and that identifier:
 
 ```sh
 cd phone
 bun install
 bunx expo prebuild --platform ios --clean
 xcodebuild -workspace ios/Ostrakon.xcworkspace -scheme Ostrakon -configuration Release \
-  -destination 'generic/platform=iOS' -derivedDataPath ios/build \
+  -destination 'id=<identifier>' -derivedDataPath .expo/ios-build \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
-  CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=<your team id>
-xcrun devicectl list devices
-xcrun devicectl device install app --device <identifier> ios/build/Build/Products/Release-iphoneos/Ostrakon.app
+  CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=<team id>
+xcrun devicectl device install app --device <identifier> .expo/ios-build/Build/Products/Release-iphoneos/Ostrakon.app
 ```
 
-Turn on **Developer Mode** on the iPhone first, in Settings under Privacy & Security. The first build takes about 20 minutes and uses about 5 GB.
+The first build takes about 20 minutes and uses about 5 GB.
 
 - **"User interaction is not allowed"**: run it in the Mac's own Terminal, not over SSH. Signing needs your unlocked keychain.
 - **"Revoke certificate"**: this Mac has lost the key for its old certificate. Make a new one in Xcode's account settings, under Manage Certificates.

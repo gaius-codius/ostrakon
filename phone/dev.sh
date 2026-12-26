@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the phone app in a headless Android emulator, in Expo Go, to look at a change.
+# Runs the phone app in a headless Android emulator, to look at a change.
 #   phone/dev.sh up              start the emulator (made on first use) and wait for it
-#   phone/dev.sh app [route]     start the dev server if needed, and open the app (at a route)
+#   phone/dev.sh app [route]     start the dev server if needed, and open the app in Expo Go (at a route)
 #   phone/dev.sh build           build the real app, without Expo Go, and install and open it (slow at first)
 #   phone/dev.sh ui              list what's on screen with where to tap; ui tap|wait <text>
 #   phone/dev.sh shot <name>     save a screenshot and print its path
@@ -115,5 +115,5 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
     adb emu kill >/dev/null 2>&1 || true
     rm -f "$OUT/metro.pid" "$OUT/emulator.pid"
     ;;
-  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,12p' dev.sh | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
