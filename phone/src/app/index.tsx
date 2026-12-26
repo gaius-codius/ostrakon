@@ -1,18 +1,20 @@
 import { Stack, useRouter } from 'expo-router'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, AppState, FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Alert, FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 
 import { ageOf } from '../../../plugin/src/model'
 import { type Group, listOf } from '../list'
-import { CANT_SAVE, type Refused, type Shown } from '../notes/store'
+import { CANT_SAVE, type Shown } from '../notes/store'
 import { SIZE, SPACE } from '../theme'
 import { Button } from '../ui/button'
 import { Connect } from '../ui/connect'
 import { Icon } from '../ui/icon'
-import { CardPiece, GroupHead, NoteRow, RefusedNote, StatusLine } from '../ui/notes'
+import { CardPiece, GroupHead, NoteRow, StatusLine } from '../ui/notes'
+import { Refusals } from '../ui/refusals'
 import { Txt } from '../ui/text'
 import { countOf, useAnnounced } from '../ui/use-connect'
 import { useDraft } from '../ui/use-draft'
+import { useNow } from '../ui/use-now'
 import { useHub, useNotes, usePhone } from '../ui/use-phone'
 import { useTheme } from '../ui/use-theme'
 import { type Saved, WritingBar } from '../ui/writing-bar'
@@ -26,58 +28,28 @@ const itemsOf = (groups: readonly Group[]): Item[] =>
     ...group.rows.map((row, i) => ({ id: row.note.id, group, row, isFirst: i === 0, isLast: i === group.rows.length - 1 })),
   ])
 
-const Row = memo(({ row: { note, isQueued }, isFirst, isLast, age }: { row: Shown; isFirst: boolean; isLast: boolean; age: string }) => (
+type RowProps = { row: Shown; isFirst: boolean; isLast: boolean; age: string; onOpen: (id: string) => void }
+
+const Row = memo(({ row: { note, isQueued }, isFirst, isLast, age, onOpen }: RowProps) => (
   <CardPiece isFirst={isFirst} isLast={isLast}>
-    <NoteRow isFirst={isFirst} text={note.text} age={age} by={note.by} isQueued={isQueued} />
+    <NoteRow isFirst={isFirst} text={note.text} age={age} by={note.by} isQueued={isQueued} onPress={() => onOpen(note.id)} />
   </CardPiece>
 ))
-
-// The time the ages are counted from: again each minute, and when the app comes back.
-const useNow = () => {
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const tick = () => setNow(Date.now())
-    const timer = setInterval(tick, 60_000)
-    const back = AppState.addEventListener('change', state => {
-      if (state === 'active') tick()
-    })
-    return () => {
-      clearInterval(timer)
-      back.remove()
-    }
-  }, [])
-  return now
-}
 
 // What the person should know before the notes: that they were damaged, aren't syncing, or were refused.
 const Above = () => {
   const router = useRouter()
   const { store } = usePhone()
-  const { refused } = useNotes()
   const { status, state } = useHub()
   const [damage, setDamage] = useState(() => store.damage())
-  const fail = (reason: string) => Alert.alert('Not saved', reason)
   const seen = () => {
     try {
       store.forgetDamage()
       setDamage(null)
     } catch {
-      fail(CANT_SAVE)
+      Alert.alert('Not saved', CANT_SAVE)
     }
   }
-  const retry = ({ key }: Refused) => {
-    const kept = store.retry(key)
-    if (!kept.ok) fail(kept.reason)
-  }
-  // It may have gone already, with an earlier tap.
-  const drop = (key: Refused['key']) => {
-    if (store.discard(key) === null && store.snapshot().refused.some(item => item.key === key)) fail(CANT_SAVE)
-  }
-  const discard = ({ key }: Refused) =>
-    Alert.alert('Discard this note?', 'Only this phone has it.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Discard', style: 'destructive', onPress: () => drop(key) },
-    ])
   useAnnounced(state.isWrong ? state.text : '')
   return (
     <View style={styles.above}>
@@ -96,16 +68,7 @@ const Above = () => {
           {state.needsPairing && <Button label='Connect this phone' onPress={() => router.push('/hub')} />}
         </View>
       )}
-      {refused.length > 0 && (
-        <View style={styles.notice}>
-          <Txt type='heading' accessibilityRole='header'>
-            {`The hub wouldn't take ${countOf(refused.length)}`}
-          </Txt>
-          {refused.map(item => (
-            <RefusedNote key={item.key} text={item.note.text} reason={item.reason} onRetry={() => retry(item)} onDiscard={() => discard(item)} />
-          ))}
-        </View>
-      )}
+      <Refusals />
     </View>
   )
 }
@@ -123,13 +86,14 @@ const Empty = () => {
 }
 
 const NotesList = () => {
+  const router = useRouter()
   const { store } = usePhone()
   const { notes, refused } = useNotes()
   const { link, status } = useHub()
   const now = useNow()
   const list = useMemo(() => listOf(notes), [notes])
   const items = useMemo(() => itemsOf(list.groups), [list])
-  const { keep, drop, isKept } = useDraft(store)
+  const { keep, drop, isKept } = useDraft(store.setDraft)
   const [draft] = useState(() => store.draft())
   const [savedId, setSavedId] = useState<string | null>(null)
 
@@ -145,16 +109,21 @@ const NotesList = () => {
     if (link.kind !== 'paired') return 'here'
     return notes.get(id)?.isQueued ? 'waiting' : 'synced'
   }
+  // An edit that was open when the app was killed comes back, as the writing bar's draft does.
+  useEffect(() => {
+    if (store.edit()) router.navigate('/edit')
+  }, [store, router])
+  const open = useCallback((id: string) => router.navigate({ pathname: '/note', params: { id } }), [router])
   const draw = useCallback(
     ({ item: { group, row, isFirst, isLast } }: { item: Item }) =>
       row ? (
-        <Row row={row} isFirst={isFirst} isLast={isLast} age={ageOf(row.note.updated, now)} />
+        <Row row={row} isFirst={isFirst} isLast={isLast} age={ageOf(row.note.updated, now)} onOpen={open} />
       ) : (
         <View style={isFirst ? styles.headFirst : styles.head}>
           <GroupHead project={group.key} name={group.name} />
         </View>
       ),
-    [now],
+    [now, open],
   )
   return (
     <View style={styles.screen}>
@@ -222,8 +191,8 @@ const styles = StyleSheet.create({
   connect: { paddingHorizontal: SPACE.gutter, paddingVertical: SPACE.xl },
   above: { gap: SPACE.l },
   notice: { gap: SPACE.s, paddingBottom: SPACE.s },
-  head: { paddingTop: SPACE.xl, paddingBottom: SPACE.s },
-  headFirst: { paddingTop: SPACE.l, paddingBottom: SPACE.s },
+  head: { paddingHorizontal: SPACE.xs, paddingTop: SPACE.xl, paddingBottom: SPACE.s },
+  headFirst: { paddingHorizontal: SPACE.xs, paddingTop: SPACE.l, paddingBottom: SPACE.s },
   empty: { alignItems: 'center', gap: SPACE.xs, paddingVertical: SPACE.xl * 2 },
   action: { width: SIZE.target, height: SIZE.target, alignItems: 'center', justifyContent: 'center' },
 })

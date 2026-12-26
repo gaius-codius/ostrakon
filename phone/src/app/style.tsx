@@ -83,6 +83,7 @@ export default function StylePage() {
           <RefusedNote
             text='Full log from the failed deploy, to go through on Monday: step 1 of 48, pulling the base image'
             reason='too long: a note holds at most 64 KB'
+            onEdit={nothing}
             onRetry={nothing}
             onDiscard={nothing}
           />

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Platform, Pressable, StyleSheet, View } from 'react-native'
 
-import type { NoteBy } from '../../../plugin/types'
+import type { NoteBy, NoteStatus } from '../../../plugin/types'
 import { RADIUS, SIZE, SPACE } from '../theme'
 import { Button } from './button'
 import { Icon } from './icon'
@@ -35,38 +35,57 @@ export const Group = ({ project, name, children }: { project: string | null; nam
   const { colour } = useTheme()
   return (
     <View style={styles.group}>
-      <GroupHead project={project} name={name} />
+      <View style={styles.above}>
+        <GroupHead project={project} name={name} />
+      </View>
       <View style={[styles.card, { backgroundColor: colour.surface }]}>{children}</View>
     </View>
   )
 }
+
+type FromProps = { by: NoteBy; when: string; status?: NoteStatus; isQueued?: boolean }
+
+const fromOf = ({ by, when, status = 'open', isQueued = false }: FromProps) =>
+  [by === 'claude' ? 'From Claude' : by === 'phone' ? 'From the phone' : '', when, status === 'open' ? '' : status, isQueued ? 'queued' : ''].filter(
+    part => part !== '',
+  )
+
+// Where a note came from, when, and what became of it.
+export const NoteFrom = (props: FromProps) => {
+  const parts = fromOf(props)
+  return (
+    <Txt type='meta' colour='dim' accessibilityLabel={parts.join(', ')}>
+      {props.by === 'claude' && (
+        <Txt type='meta' colour='accent'>
+          {'◆ '}
+        </Txt>
+      )}
+      {(props.isQueued ? parts.slice(0, -1) : parts).join(' · ')}
+      {props.isQueued && (
+        <Txt type='meta' colour='warn'>
+          {parts.length > 1 ? ' · ↑ queued' : '↑ queued'}
+        </Txt>
+      )}
+    </Txt>
+  )
+}
+
+// About what three lines hold. The rest is read on the note's own page.
+const READ_MOST = 200
 
 type RowProps = { text: string; age: string; by: NoteBy; isQueued?: boolean; isFirst?: boolean; onPress?: () => void }
 
 // One note in the list: its text, at most three lines, then where it came from and its age.
 export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, onPress }: RowProps) => {
   const { colour } = useTheme()
-  const from = by === 'claude' ? 'From Claude' : by === 'phone' ? 'From the phone' : ''
-  const when = isQueued ? 'queued' : age
-  const label = [text, from, when].filter(part => part !== '').join(', ')
+  // In a list, that it's queued says more than how old it is.
+  const when = isQueued ? '' : age
+  const said = text.length > READ_MOST ? `${text.slice(0, READ_MOST).replace(/\s+\S*$/, '')}…` : text
+  const label = [said, ...fromOf({ by, when, isQueued })].join(', ')
   const inside = (
     <View style={[styles.rowInner, !isFirst && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colour.line }]}>
       <Txt numberOfLines={3}>{text}</Txt>
-      <Txt type='meta' colour='dim'>
-        {by === 'claude' && (
-          <Txt type='meta' colour='accent'>
-            {'◆ '}
-          </Txt>
-        )}
-        {from !== '' && `${from} · `}
-        {isQueued ? (
-          <Txt type='meta' colour='warn'>
-            ↑ queued
-          </Txt>
-        ) : (
-          age
-        )}
-      </Txt>
+      <NoteFrom by={by} when={when} isQueued={isQueued} />
     </View>
   )
   // One that opens nothing is text, not a button that's off.
@@ -128,7 +147,8 @@ const cardRadius = Platform.OS === 'android' ? RADIUS.cardAndroid : RADIUS.card
 const styles = StyleSheet.create({
   dot: { width: SIZE.dot, height: SIZE.dot, borderRadius: RADIUS.pill },
   group: { gap: SPACE.s },
-  heading: { flexDirection: 'row', alignItems: 'center', gap: SPACE.s, paddingHorizontal: SPACE.xs },
+  above: { paddingHorizontal: SPACE.xs },
+  heading: { flexDirection: 'row', alignItems: 'center', gap: SPACE.s },
   name: { flexShrink: 1 },
   card: { borderRadius: cardRadius, overflow: 'hidden' },
   piece: { overflow: 'hidden' },

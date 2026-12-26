@@ -62,6 +62,16 @@ const metaOf = (db: Db, key: string) => {
   }
 }
 
+// Something that was typed, stored as JSON; one that can't be read would stop the app from opening.
+const typedOf = (db: Db, key: string) => {
+  const value = metaOf(db, key)
+  try {
+    return value !== null && JSON.parse(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
 // A row's note, or null when it isn't one: a single bad row mustn't stop the rest from being kept.
 const noteOf = (doc: string | null) => {
   try {
@@ -79,17 +89,18 @@ const quietly = (work: () => void) => {
 }
 
 const salvage = (db: Db | undefined) => {
-  if (!db) return { saved: { outbox: [], refused: [], address: null, draft: null }, damage: { kept: 0, isWhole: false } }
+  if (!db) return { saved: { outbox: [], refused: [], address: null, draft: null, edit: null }, damage: { kept: 0, isWhole: false } }
   const outbox = rowsOf<Row>(db, 'seq AS at, doc', 'outbox')
   const refused = rowsOf<Row & { reason: string | null; base: string | null }>(db, 'key AS at, doc, reason, base', 'refused')
   const saved = {
     outbox: outbox.rows.map(row => noteOf(row.doc)).filter(note => note !== null),
-    refused: refused.rows.flatMap(({ doc, reason, base }): Omit<Refused, 'key'>[] => {
+    refused: refused.rows.flatMap(({ at, doc, reason, base }): Refused[] => {
       const note = noteOf(doc)
-      return note ? [{ note, reason: String(reason ?? ''), base: noteOf(base) }] : []
+      return note ? [{ key: at, note, reason: String(reason ?? ''), base: noteOf(base) }] : []
     }),
     address: metaOf(db, 'address'),
-    draft: metaOf(db, 'draft'),
+    draft: typedOf(db, 'draft'),
+    edit: typedOf(db, 'edit'),
   }
   const kept = saved.outbox.length + saved.refused.length
   return { saved, damage: { kept, isWhole: outbox.isWhole && refused.isWhole && kept === outbox.rows.length + refused.rows.length } }

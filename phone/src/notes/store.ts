@@ -35,6 +35,8 @@ export type Unsent = { note: Note; doc: string }
 // `base`: what the phone showed for the note once this was refused, which says whether it has changed since.
 export type Refused = { key: number; note: Note; reason: string; base: Note | null }
 export type Draft = { text: string; project: string | null }
+// A note being edited: what's typed, the note as it was when that started, and which refusal it is, if one.
+export type Edit = { text: string; note: Note; refused: number | null }
 // `isQueued`: a change to it hasn't reached the hub.
 export type Shown = { note: Note; isQueued: boolean }
 export type Snapshot = { notes: ReadonlyMap<string, Shown>; refused: readonly Refused[]; queued: number }
@@ -47,7 +49,7 @@ export type Damage = { kept: number; isWhole: boolean }
 // `run`: the hub's run the cursor belongs to. `pass`: counts the full pulls; `rebuilding` is set while
 // one is under way, and `reached` is then the furthest the cursor had been. `seenAt`: when the phone
 // last had everything the hub had.
-type Meta = 'address' | 'run' | 'cursor' | 'pass' | 'rebuilding' | 'reached' | 'seenAt' | 'draft' | 'app' | 'damage'
+type Meta = 'address' | 'run' | 'cursor' | 'pass' | 'rebuilding' | 'reached' | 'seenAt' | 'draft' | 'edit' | 'app' | 'damage'
 
 // What the hub sent: the notes, and the ids of any this app can't read (from a newer hub).
 export type Page = { run: string; notes: readonly Note[]; unread: readonly string[]; cursor: number }
@@ -123,9 +125,12 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     return theirs ? winner(parse(mine.doc), parse(theirs.doc)) : parse(mine.doc)
   }
 
-  const refuse = (note: Note, reason: string, base: Note | null = current(note.id) ?? null) => {
+  const refuse = (note: Note, reason: string) => {
+    const base = current(note.id)
     db.run('INSERT INTO refused (doc, reason, base) VALUES (?, ?, ?)', JSON.stringify(note), reason, base ? JSON.stringify(base) : null)
   }
+  const putRefused = ({ key, note, reason, base }: Refused) =>
+    db.run('INSERT OR IGNORE INTO refused (key, doc, reason, base) VALUES (?, ?, ?, ?)', key, JSON.stringify(note), reason, base && JSON.stringify(base))
   const refusedRow = (key: number): Refused | null => {
     const row = db.all<{ doc: string; reason: string; base: string | null }>('SELECT doc, reason, base FROM refused WHERE key = ?', key)[0]
     return row ? { key, note: parse(row.doc), reason: row.reason, base: row.base === null ? null : parse(row.base) } : null
@@ -271,8 +276,9 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
       })
     },
 
-    // `shown`: the note as it was when the person started typing. If its text has changed since, what
-    // they typed becomes a new note, so neither replaces the other.
+    // `shown`: the note as it was when the person started typing. If its text has changed since, or the
+    // note was deleted, what they typed becomes a new note, so neither replaces the other. The stored
+    // edit goes with it.
     change: (id: string, asked: Change, shown?: Note): Kept => {
       // Saved as it was: not a change to the text.
       const { text: _, ...rest } = asked
@@ -281,18 +287,22 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
       if (said === '') return { ok: false, reason: 'Nothing to save' }
       return keep(() => {
         const before = current(id)
-        if (!before || before.deleted) return { ok: false, reason: GONE }
+        const latest = before?.deleted ? undefined : before
+        if (said !== undefined && shown && (!latest || (latest.text !== shown.text && latest.text !== said))) {
+          if (isTooLong(said)) return { ok: false, reason: TOO_LONG }
+          const own = freshNote(said, change.project === undefined ? (latest ?? shown).project : change.project)
+          queue(own)
+          set('edit', null)
+          return { ok: true, note: own }
+        }
+        if (!latest) return { ok: false, reason: GONE }
         // Measured against the hub's copy, as the hub will.
         const theirs = hubRow(id)
         if (said !== undefined && isTooLong(said, theirs && parse(theirs.doc).text)) return { ok: false, reason: TOO_LONG }
-        if (said !== undefined && shown && before.text !== shown.text && before.text !== said) {
-          const own = freshNote(said, change.project === undefined ? before.project : change.project)
-          queue(own)
-          return { ok: true, note: own }
-        }
         if (theirs?.newer) return { ok: false, reason: NEEDS_UPDATE }
-        const note = stamped({ ...before, ...change, text: said ?? before.text }, before.updated)
+        const note = stamped({ ...latest, ...change, text: said ?? latest.text }, latest.updated)
         queue(note)
+        if (shown) set('edit', null)
         return { ok: true, note }
       })
     },
@@ -319,6 +329,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
             : freshNote(said, note.project)
         queue(again)
         db.run('DELETE FROM refused WHERE key = ?', key)
+        if (text !== undefined) set('edit', null)
         return { ok: true, note: again }
       }),
 
@@ -333,11 +344,9 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
       }
       return item
     },
-    restore: ({ key, note, reason, base }: Refused) => {
+    restore: (item: Refused) => {
       try {
-        commit(() =>
-          db.run('INSERT OR IGNORE INTO refused (key, doc, reason, base) VALUES (?, ?, ?, ?)', key, JSON.stringify(note), reason, base && JSON.stringify(base)),
-        )
+        commit(() => putRefused(item))
         return true
       } catch {
         return false
@@ -352,6 +361,20 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     setDraft: (draft: Draft | null) => {
       try {
         set('draft', draft === null || draft.text === '' ? null : JSON.stringify(draft))
+        return true
+      } catch {
+        return false
+      }
+    },
+
+    // The edit that was open and not saved, for when the app was killed. False when it couldn't be kept.
+    edit: (): Edit | null => {
+      const value = get('edit')
+      return value === null ? null : (JSON.parse(value) as Edit)
+    },
+    setEdit: (edit: Edit | null) => {
+      try {
+        set('edit', edit && JSON.stringify(edit))
         return true
       } catch {
         return false
@@ -471,7 +494,11 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
       const count = onlyHere()
       if (from !== null && count > 0 && !isDiscarding) return count
       commit(() => {
-        if (from !== null) for (const table of ['notes', 'outbox', 'refused']) db.run(`DELETE FROM ${table}`)
+        if (from !== null) {
+          for (const table of ['notes', 'outbox', 'refused']) db.run(`DELETE FROM ${table}`)
+          // It's of one of those notes, and saved it would go to the next hub as a new one.
+          set('edit', null)
+        }
         for (const key of ['run', 'cursor', 'pass', 'rebuilding', 'reached', 'seenAt'] as const) set(key, null)
         set('address', address)
       })
@@ -479,13 +506,15 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     },
 
     // Puts back what was read from a damaged database (open.ts).
-    takeBack: (saved: { outbox: Note[]; refused: Omit<Refused, 'key'>[]; address: string | null; draft: string | null }, damage: Damage) =>
+    takeBack: (saved: { outbox: Note[]; refused: Refused[]; address: string | null; draft: string | null; edit: string | null }, damage: Damage) =>
       commit(() => {
         for (const note of saved.outbox) queue(note)
-        for (const { note, reason, base } of saved.refused) refuse(note, reason, base)
+        // With their keys, which the edit may name.
+        for (const item of saved.refused) putRefused(item)
         set('damage', JSON.stringify(damage))
         set('address', saved.address)
         set('draft', saved.draft)
+        set('edit', saved.edit)
       }),
 
     // Kept until the person has been told, however often the app is opened before that.

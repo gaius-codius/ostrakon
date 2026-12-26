@@ -2,11 +2,10 @@ import { useEffect, useState } from 'react'
 import { AppState } from 'react-native'
 
 import { openDraft } from '../notes/draft'
-import type { Store } from '../notes/store'
 
 // What's being typed, kept as it's typed and when the app leaves the screen. `isKept` is false while
 // the phone can't store it.
-export const useDraft = (store: Store) => {
+export const useDraft = <T>(store: (typed: T) => boolean) => {
   const [isKept, setIsKept] = useState(true)
   const [draft] = useState(() => openDraft(store, setIsKept))
   useEffect(() => {
