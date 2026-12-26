@@ -3,6 +3,7 @@
 // - Drift: the doc's checked tables (each after a `<!-- check: <name> -->` line) against the values
 //   in plugin/src/ui/look.ts, server/public/app.js, style.css and index.html, and the pane's palette
 //   against the phone's.
+// - The panel in T3 Code: panel/src/panel.css has the web app's tokens.
 // - Changelog: the newest entry's Fingerprint is a hash of those values, so a change to any of them
 //   fails until it is logged: a new version with Change: and Why: lines.
 // - History (with --base <git ref>): a design that differs from the base's needs a higher version
@@ -38,6 +39,7 @@ export const FILES = {
   app: 'server/public/app.js',
   css: 'server/public/style.css',
   html: 'server/public/index.html',
+  panel: 'panel/src/panel.css',
   motion: 'server/public/vendor/motion.js',
 } as const
 // What the doc's tables call a file.
@@ -239,6 +241,15 @@ export const checkDesign = ({ look = LOOK as unknown as Look, read = readRepo, b
     const rows = tableOf(doc, name)
     if (rows.length === 0) problems.push(`DESIGN.md has no \`<!-- check: ${name} -->\` table`)
     return rows
+  }
+
+  // The panel in T3 Code has the web app's tokens, every one and no other.
+  const panel = cssTokens(read(FILES.panel) ?? '')
+  for (const tone of ['light', 'dark'] as const) {
+    for (const name of new Set([...tokens[tone].keys(), ...panel[tone].keys()])) {
+      const [ours, theirs] = [panel[tone].get(name), tokens[tone].get(name)]
+      if (ours !== theirs) problems.push(`panel.css --${name} (${tone}) is ${ours ?? 'missing'}, style.css has ${theirs ?? 'none'}`)
+    }
   }
 
   // The pane's palette against the phone's: the names in order in app.js, each one's values in style.css.
