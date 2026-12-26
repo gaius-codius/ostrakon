@@ -317,7 +317,7 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
     retry: (key: number, text?: string, shown?: Note): Kept =>
       keep(() => {
         const item = refusedRow(key)
-        if (shown && text !== undefined && item?.note.id !== shown.id) {
+        if (shown && text !== undefined && (!item || compareNotes(item.note, shown) !== 0 || item.note.id !== shown.id)) {
           const own = freshNote(text.trim(), shown.project)
           if (own.text === '') return { ok: false, reason: 'Nothing to save' }
           if (isTooLong(own.text)) return { ok: false, reason: TOO_LONG }
@@ -333,8 +333,8 @@ export const openStore = (db: Db, { origin, app, random, now = Date.now }: Store
         if (isTooLong(said, theirs && parse(theirs.doc).text)) return { ok: false, reason: TOO_LONG }
         // Compared with what was there, not by time: the phone's clock may have been set back.
         const latest = current(note.id)
-        // Without a copy here, it's the same only if the hub never had one.
-        const isSame = latest ? base !== null && !theirs?.newer && compareNotes(latest, base) === 0 : base === null
+        // Without a copy here, the hub may still have one: after a damaged database, or before a pull.
+        const isSame = latest && base !== null && !theirs?.newer && compareNotes(latest, base) === 0
         const isTextSame = latest && !latest.deleted && !theirs?.newer && (latest.text === base?.text || latest.text === said)
         const again = isSame
           ? stamped({ ...note, text: said }, latest && compareNotes(latest, note) > 0 ? latest.updated : note.updated)

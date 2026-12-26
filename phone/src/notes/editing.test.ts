@@ -100,15 +100,17 @@ describe('saving an edit', () => {
 })
 
 describe('starting an edit', () => {
-  test('goes on with the one that was left, and only that one', () => {
+  test('goes on with the one that was left, also when another is asked for', () => {
     const { store, note, edit } = editing()
     const other = noteOf({ text: 'other' })
     pull(store, other)
     store.setEdit({ ...edit, text: 'half' })
     expect(startEdit(store, {})?.text).toBe('half')
     expect(startEdit(store, { id: note.id })?.text).toBe('half')
-    expect(startEdit(store, { id: other.id })?.text).toBe('other')
     const key = refusing(store, 'refused')
+    for (const asked of [{ id: other.id }, { refused: key }]) expect(startEdit(store, asked)?.text).toBe('half')
+    store.setEdit(null)
+    expect(startEdit(store, { id: other.id })?.text).toBe('other')
     expect(startEdit(store, { refused: key })?.text).toBe('refused')
   })
 
@@ -233,13 +235,41 @@ describe('an edit whose note is not as it was', () => {
   test('never takes the place of another refused note', () => {
     const store = memoryStore()
     const edit = { text: 'mine', note: noteOf({ project: CC }), refused: 1 }
-    expect(saveEdit(store, edit, 'mine')).toEqual({ ok: true, isOwn: true })
-    expect(refusing(memoryStore(), 'x')).toBe(1)
+    expect(saveEdit(store, edit, 'mine')).toEqual({ ok: true, isOwn: false })
+    expect(texts(store)).toEqual(['mine'])
     const other = memoryStore()
     const key = refusing(other, 'other')
-    expect(saveEdit(other, { ...edit, refused: key }, 'mine')).toEqual({ ok: true, isOwn: true })
+    expect(saveEdit(other, { ...edit, refused: key }, 'mine').ok).toBe(true)
     expect(other.snapshot().refused).toMatchObject([{ note: { text: 'other' } }])
     expect(texts(other)).toEqual(['mine'])
+  })
+
+  test('nor of a later refusal of the same note', () => {
+    const { store, note } = editing()
+    const refuseChange = (text: string) => {
+      store.change(note.id, { text })
+      store.settle(store.unsent(1, 1e6), { run: 'run-1', notes: [], unread: [], rejected: [{ id: note.id, reason: 'no' }] })
+      return store.snapshot().refused.at(-1)
+    }
+    const [one, two] = [refuseChange('one'), refuseChange('two')]
+    if (!one || !two) throw new Error('not refused')
+    // The first one's row was lost, and the second has its key.
+    expect(saveEdit(store, { text: 'one, better', note: one.note, refused: two.key }, 'one, better').ok).toBe(true)
+    expect(store.snapshot().refused.at(-1)?.note.text).toBe('two')
+    expect(texts(store)).toContain('one, better')
+  })
+
+  test('a refused note with no other copy here takes a new id, and leaves room for one the hub may have', () => {
+    const store = memoryStore()
+    const note = noteOf({ text: 'mine' })
+    store.restore({ key: 1, note, reason: 'no', base: null })
+    const edit = startEdit(store, { refused: 1 })
+    if (!edit) throw new Error('nothing to edit')
+    expect(saveEdit(store, edit, 'better')).toEqual({ ok: true, isOwn: false })
+    const theirs = { ...note, text: 'theirs' }
+    pull(store, theirs)
+    pull(store, theirs)
+    expect(texts(store).sort()).toEqual(['better', 'theirs'])
   })
 
   test("a refused change to a hub note that isn't here is sent as a new one", () => {
