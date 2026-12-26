@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics'
-import { type ReactNode, useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { StyleSheet, useWindowDimensions, View } from 'react-native'
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler'
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated'
@@ -20,6 +20,9 @@ const Strip = ({ ink }: { ink: ColourName }) => (
   </View>
 )
 
+// How far a finger goes before it's a swipe, or a scroll.
+const START_PX = 10
+
 // `onArchive` returns whether it was archived; if not, the row comes back.
 type Props = { onArchive: () => boolean; children: ReactNode }
 
@@ -31,12 +34,17 @@ export const SwipeRow = ({ onArchive, children }: Props) => {
   const { width } = useWindowDimensions()
   const x = useSharedValue(0)
   const finger = useSharedValue({ heading: 0, turn: 0 })
+  // Where the row was when the finger took it.
+  const from = useSharedValue(0)
   const height = useSharedValue(0)
   // 1 while there, 0 once closed up.
   const open = useSharedValue(1)
   const isLeaving = useSharedValue(false)
   // Let go to archive, and not archived yet.
   const isDue = useRef(false)
+  const isGone = useRef(false)
+  // A tap on a row sliding out mustn't open it.
+  const [isOut, setIsOut] = useState(false)
   const archive = useRef(onArchive)
   archive.current = onArchive
 
@@ -44,37 +52,46 @@ export const SwipeRow = ({ onArchive, children }: Props) => {
     if (!isDue.current) return
     isDue.current = false
     if (archive.current()) return
+    setIsOut(false)
     isLeaving.value = false
     open.value = withTiming(1, { duration: MOTION.closeMs })
     x.value = withTiming(0, { duration: MOTION.closeMs })
   }
   const start = () => {
     isDue.current = true
+    // Let go in the moment the list dropped it: there's nothing to wait for.
+    if (isGone.current) return finish()
+    setIsOut(true)
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {})
   }
   // The list may drop the row before it has closed up.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    isGone.current = false
+    return () => {
+      isGone.current = true
       if (isDue.current) archive.current()
       isDue.current = false
-    },
-    [],
-  )
+    }
+  }, [])
 
   const pan = usePanGesture({
     // Left only. Mostly up or down is the list's scroll.
-    activeOffsetX: -10,
-    failOffsetX: 10,
-    failOffsetY: [-10, 10],
+    activeOffsetX: -START_PX,
+    failOffsetX: START_PX,
+    failOffsetY: [-START_PX, START_PX],
     onActivate: () => {
       'worklet'
-      finger.value = { heading: -1, turn: 0 }
+      if (isLeaving.value) return
+      // The gesture counts from here, and the web app from where the finger went down.
+      from.value = x.value - START_PX
+      finger.value = { heading: -1, turn: from.value }
     },
     onUpdate: event => {
       'worklet'
       if (isLeaving.value) return
-      finger.value = follow(finger.value, event.translationX)
-      x.value = Math.min(0, event.translationX)
+      const at = from.value + event.translationX
+      finger.value = follow(finger.value, at)
+      x.value = Math.min(0, at)
     },
     onDeactivate: event => {
       'worklet'
@@ -93,7 +110,8 @@ export const SwipeRow = ({ onArchive, children }: Props) => {
     },
   })
 
-  const outer = useAnimatedStyle(() => (open.value === 1 ? { height: undefined } : { height: height.value * open.value }))
+  // 'auto', not undefined: Reanimated leaves an undefined value as it last was.
+  const outer = useAnimatedStyle(() => (open.value === 1 ? { height: 'auto' as const } : { height: height.value * open.value }))
   const face = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }))
   const armed = useAnimatedStyle(() => ({ opacity: isLeaving.value || isPast(x.value, finger.value.heading) ? 1 : 0 }))
   // Out of sight at rest, so nothing shows through at a card's round corners.
@@ -112,6 +130,7 @@ export const SwipeRow = ({ onArchive, children }: Props) => {
       </Animated.View>
       <GestureDetector gesture={pan}>
         <Animated.View
+          pointerEvents={isOut ? 'none' : 'auto'}
           onLayout={event => {
             height.value = event.nativeEvent.layout.height
           }}

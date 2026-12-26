@@ -1,4 +1,4 @@
-import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'react'
+import { type ComponentRef, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { AccessibilityInfo, Keyboard, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -10,6 +10,7 @@ import { Icon } from './icon'
 import { Dot } from './notes'
 import { PlacePicker } from './place-picker'
 import { Txt } from './text'
+import { Toast } from './toast'
 import { useKeyboardCover } from './use-keyboard'
 import { useTheme } from './use-theme'
 
@@ -53,6 +54,7 @@ type Props = {
   saved: Saved | null
   // Null once the note is kept on the phone. Otherwise why not, and it stays in the field.
   onSave: (text: string, project: string | null) => string | null
+  children: ReactNode
 }
 
 export type Saved = 'here' | 'waiting' | 'synced' | 'refused'
@@ -66,9 +68,9 @@ const SAVED = {
 
 // Writing a note, from the bottom of the list: a field and where the note goes, always in sight. A
 // tap on the field opens it above the keyboard with the projects and Save. It stays open after a
-// save, for the next note, and closes with the keyboard; what was typed is kept. Put it last in a
-// screen that fills the window, after the list: its scrim covers what comes before it.
-export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = false, warning = '', saved, onSave }: Props) => {
+// save, for the next note, and closes with the keyboard; what was typed is kept. The list goes
+// inside it, to be dimmed meanwhile, and toasts show over both.
+export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = false, warning = '', saved, onSave, children }: Props) => {
   const { colour } = useTheme()
   const { bottom } = useSafeAreaInsets()
   const { height, fontScale } = useWindowDimensions()
@@ -168,15 +170,19 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
     : { height: Math.max(SIZE.target, line + SPACE.m * 2) }
 
   return (
-    <>
-      {isWriting && (
-        <Pressable
-          accessibilityRole='button'
-          accessibilityLabel='Close, keeping the draft'
-          onPress={() => field.current?.blur()}
-          style={[StyleSheet.absoluteFill, styles.scrim, { backgroundColor: colour.bg }]}
-        />
-      )}
+    <View style={styles.screen}>
+      <View style={styles.screen}>
+        {children}
+        {isWriting && (
+          <Pressable
+            accessibilityRole='button'
+            accessibilityLabel='Close, keeping the draft'
+            onPress={() => field.current?.blur()}
+            style={[StyleSheet.absoluteFill, styles.scrim, { backgroundColor: colour.bg }]}
+          />
+        )}
+        <Toast />
+      </View>
       <View
         ref={bar}
         onLayout={measure}
@@ -281,11 +287,12 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
         onClose={closePicker}
         onGone={write}
       />
-    </>
+    </View>
   )
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1 },
   scrim: { opacity: 0.65 },
   bar: { paddingHorizontal: SPACE.s, paddingTop: SPACE.s, borderTopWidth: StyleSheet.hairlineWidth },
   warning: { paddingHorizontal: SPACE.s, paddingBottom: SPACE.s },

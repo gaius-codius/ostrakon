@@ -14,7 +14,7 @@ import { CardPiece, GroupHead, NoteRow, StatusLine } from '../ui/notes'
 import { Refusals } from '../ui/refusals'
 import { SwipeRow } from '../ui/swipe-row'
 import { Txt } from '../ui/text'
-import { Toast, useToast } from '../ui/toast'
+import { useToast } from '../ui/toast'
 import { countOf, useAnnounced } from '../ui/use-connect'
 import { useDraft } from '../ui/use-draft'
 import { useNow } from '../ui/use-now'
@@ -141,31 +141,27 @@ const NotesList = () => {
     [now, open, putAway],
   )
   return (
-    <View style={styles.screen}>
-      <View style={styles.screen}>
-        <FlatList
-          data={items}
-          keyExtractor={item => item.id}
-          renderItem={draw}
-          ListHeaderComponent={Above}
-          ListEmptyComponent={Empty}
-          contentInsetAdjustmentBehavior='automatic'
-          contentContainerStyle={styles.page}
-          style={styles.screen}
-        />
-        <Toast />
-      </View>
-      <WritingBar
-        places={list.places}
-        last={list.last}
-        draft={draft}
-        onDraft={keep}
-        warning={isKept ? '' : CANT_SAVE}
-        isOffline={status.isOnline === false}
-        saved={savedId === null ? null : savedTo(savedId)}
-        onSave={save}
+    <WritingBar
+      places={list.places}
+      last={list.last}
+      draft={draft}
+      onDraft={keep}
+      warning={isKept ? '' : CANT_SAVE}
+      isOffline={status.isOnline === false}
+      saved={savedId === null ? null : savedTo(savedId)}
+      onSave={save}
+    >
+      <FlatList
+        data={items}
+        keyExtractor={item => item.id}
+        renderItem={draw}
+        ListHeaderComponent={Above}
+        ListEmptyComponent={Empty}
+        contentInsetAdjustmentBehavior='automatic'
+        contentContainerStyle={styles.page}
+        style={styles.screen}
       />
-    </View>
+    </WritingBar>
   )
 }
 

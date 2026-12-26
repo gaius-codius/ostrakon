@@ -38,8 +38,10 @@ export const markSent = (store: Notes, id: string, now = Date.now): Done => {
   return act(store, id, 'Marked sent', { status: 'sent', sentAt }, isStill, { status: was?.status ?? 'open', sentAt: was?.sentAt ?? null })
 }
 
+const isSame = (a: NoteProject | null, b: NoteProject | null) => a?.key === b?.key && a?.name === b?.name && a?.path === b?.path
+
 // `name`: the project as the app shows it.
 export const move = (store: Notes, id: string, project: NoteProject | null, name: string): Done =>
-  act(store, id, `Moved to ${name}`, { project }, now => (now.project?.key ?? null) === (project?.key ?? null), {
+  act(store, id, `Moved to ${name}`, { project }, now => isSame(now.project, project), {
     project: noteOf(store, id)?.project ?? null,
   })

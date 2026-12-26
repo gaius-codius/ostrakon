@@ -28,7 +28,10 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
   }, [])
   useEffect(() => {
     if (!said) return
-    AccessibilityInfo.announceForAccessibility(said.undo ? `${said.text}. Undo is at the bottom of the screen.` : said.text)
+    // Above what the screen reader says of a page or a sheet going away.
+    AccessibilityInfo.announceForAccessibilityWithOptions(said.undo ? `${said.text}. Undo is at the bottom of the screen.` : said.text, {
+      priority: 'high',
+    })
     const timer = setTimeout(() => setSaid(null), isRead.current ? STAYS_READ_MS : STAYS_MS)
     return () => clearTimeout(timer)
   }, [said])
@@ -39,8 +42,11 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
     else Alert.alert('Not saved', result.reason)
     return result.ok
   }, [])
+  // The one already undone: a second tap would say it couldn't be.
+  const undone = useRef<Said | null>(null)
   const undo = useCallback(() => {
-    if (!said?.undo) return
+    if (!said?.undo || undone.current === said) return
+    undone.current = said
     const reason = said.undo()
     setSaid(reason === null ? null : { text: reason, about: '', undo: null })
     if (reason === null) AccessibilityInfo.announceForAccessibility('Undone')

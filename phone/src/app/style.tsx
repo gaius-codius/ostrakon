@@ -10,7 +10,7 @@ import { ICON, Icon, type IconName } from '../ui/icon'
 import { Dot, Group, NoteRow, RefusedNote, StatusLine } from '../ui/notes'
 import { SwipeRow } from '../ui/swipe-row'
 import { Txt } from '../ui/text'
-import { Toast, useToast } from '../ui/toast'
+import { useToast } from '../ui/toast'
 import { PALETTE, useTheme } from '../ui/use-theme'
 import { WritingBar } from '../ui/writing-bar'
 
@@ -68,7 +68,7 @@ export default function StylePage() {
         textColor={colour.text}
         onChangeText={nothing}
       />
-      <View style={styles.screen}>
+      <WritingBar places={PLACES} last={last} saved='here' onSave={onSave}>
         <ScrollView contentInsetAdjustmentBehavior='automatic' style={styles.screen} contentContainerStyle={styles.page}>
           {written.length > 0 && (
             <Section name='Written here'>
@@ -166,9 +166,7 @@ export default function StylePage() {
             </View>
           </Section>
         </ScrollView>
-        <Toast />
-      </View>
-      <WritingBar places={PLACES} last={last} saved='here' onSave={onSave} />
+      </WritingBar>
     </View>
   )
 }

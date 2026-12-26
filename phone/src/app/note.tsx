@@ -1,6 +1,6 @@
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
 import * as Clipboard from 'expo-clipboard'
-import { type ComponentRef, useMemo, useRef, useState } from 'react'
+import { type ComponentRef, useCallback, useMemo, useRef, useState } from 'react'
 import { Platform, ScrollView, StyleSheet, View } from 'react-native'
 
 import { listOf } from '../list'
@@ -33,8 +33,13 @@ export default function NoteScreen() {
   const page = useRef<ComponentRef<typeof View>>(null)
   const { cover, measure } = useKeyboardCover(page)
   const [isMoving, setIsMoving] = useState(false)
-  // A second tap while the page goes away would leave the one under it too.
+  // Another tap while the page goes away, or the editor comes, would act on the wrong page.
   const isLeaving = useRef(false)
+  useFocusEffect(
+    useCallback(() => {
+      isLeaving.current = false
+    }, []),
+  )
   const shown = notes.get(id)
   if (!shown || shown.note.deleted)
     return (
@@ -72,6 +77,12 @@ export default function NoteScreen() {
   const once = (act: () => void) => () => {
     if (!isLeaving.current) act()
   }
+  const edit = once(() => {
+    isLeaving.current = true
+    // On Android the header is in reach over Move to.
+    setIsMoving(false)
+    router.navigate({ pathname: '/edit', params: { id } })
+  })
   const isOpen = note.status === 'open'
   const actions: Action[] = [
     ...(isOpen ? [{ icon: 'archive', label: 'Archive', onPress: once(() => putAway(archive(store, id))) } as const] : []),
@@ -86,7 +97,7 @@ export default function NoteScreen() {
       <Stack.Screen
         options={{
           title: '',
-          headerRight: () => <HeaderButton label='Edit' onPress={() => router.navigate({ pathname: '/edit', params: { id } })} />,
+          headerRight: () => <HeaderButton label='Edit' onPress={edit} />,
         }}
       />
       <View style={styles.screen}>

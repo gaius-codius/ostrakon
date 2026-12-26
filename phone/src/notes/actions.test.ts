@@ -72,6 +72,8 @@ describe('an undo after the note changed elsewhere', () => {
       [archive, { status: 'open' }],
       [markSent, sentAgain],
       [(store, id) => move(store, id, API, 'api'), { project: null }],
+      [(store, id) => move(store, id, API, 'api'), { project: { ...API, name: 'renamed' } }],
+      [(store, id) => move(store, id, API, 'api'), { project: { ...API, path: '/new' } }],
       [archive, { deleted: true }],
     ]
     for (const [act, change] of cases) {
