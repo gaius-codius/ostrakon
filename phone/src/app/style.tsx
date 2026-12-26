@@ -103,6 +103,7 @@ export default function StylePage() {
           </Section>
           <Section name='Search'>
             <SearchField label='Search notes' value='' onChangeText={nothing} />
+            <SearchField label='Search notes' value='cache' onChangeText={nothing} />
           </Section>
           <Section name='Buttons'>
             <Button kind='primary' label='Scan code' onPress={nothing} />

@@ -374,13 +374,13 @@ Text is size / line height / weight.
 | Actions | what else can be done with the note on the page | One grey bar at the bottom, an icon over a word each: Archive, Move, Mark sent, Copy. Two rows in large text. A note that isn't open has only Move and Copy. Archive and Mark sent go back to the list. |
 | Move to | another project for a note | File under's sheet, by this name. |
 | Search | finding an open note | A page of its own, opened by the button at the top of the list: a field that has the keyboard as it opens, with a clear button, and **Cancel** beside it. The count of matches is above them, and the list and the toast stay above the keyboard. |
-| Search field | search, File under, Move to | Our own, grey, with the icon in it. iPhone's can't be used in the header: it doesn't tell the app when it's closed. |
+| Search field | search, File under, Move to | Our own, grey, with the icon in it. Its text grows to twice its size at most, so a word still fits. iPhone's can't be used in the header: it doesn't tell the app when it's closed. |
 | Search match | the words that were found, in a row | On `--fresh`, underlined, as in the web app. A match far into a note is shown from just before it, after `…`. |
 | Toast | what an action did | Floats above the bar at the bottom for 5 seconds, 20 with a screen reader, with **Undo** in the accent when it can be undone. |
 | Header button | the way on from a page | A word in the text colour, never the accent; the one that saves is semibold. It grows to 1.5 times at most, since the header doesn't grow. |
 | Status line | the hub can't be reached, the phone isn't connected, or it can't save | Under the title, an icon and a few words in the warning colour, with what's queued. One at a time. While everything works it isn't there. |
 | Connect | no hub yet, or its token no longer works | Two numbered steps, then **Scan code**, then **Enter address and token** as a quiet button. It takes the list's place only while there are no notes to show; otherwise the status line leads to it. |
-| Hub button | the hub's address and state, and Disconnect | At the top of the list. |
+| Hub button, search button | the hub's address and state, and Disconnect; search | At the top of the list. They grow to 1.5 times at most, as header buttons do. |
 | Refused note | a note the hub wouldn't take | The only thing on the error colour. Says why, and `Only this phone has it.` Discard asks first. |
 | Icon | an action, beside its word | Apple's symbols on iPhone, Google's on Android, each named once in `phone/src/ui/icon.tsx`. |
 

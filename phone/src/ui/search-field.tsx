@@ -12,16 +12,21 @@ type Props = Pick<TextInputProps, 'onSubmitEditing' | 'returnKeyType' | 'submitB
   field?: RefObject<ComponentRef<typeof TextInput> | null>
 }
 
+// Its text stops growing here, or there'd be room for only a few letters.
+const GROWTH = 2
+
 // A field that narrows a list as it's typed in. iPhone's own can't be used in the header: it doesn't
 // tell the app when it's closed.
 export const SearchField = ({ label, value, onChangeText, field, ...props }: Props) => {
   const { colour } = useTheme()
   return (
     <View style={[styles.box, { backgroundColor: colour.raised }]}>
-      <Icon name='search' colour='dim' isSmall />
+      <Icon name='search' colour='dim' isSmall most={GROWTH} />
       <TextInput
         ref={field}
+        accessibilityRole='search'
         accessibilityLabel={label}
+        maxFontSizeMultiplier={GROWTH}
         placeholder={label}
         placeholderTextColor={colour.dim}
         selectionColor={colour.accent}
@@ -34,7 +39,7 @@ export const SearchField = ({ label, value, onChangeText, field, ...props }: Pro
       />
       {value !== '' && (
         <Pressable accessibilityRole='button' accessibilityLabel='Clear' onPress={() => onChangeText('')} style={styles.clear}>
-          <Icon name='clear' colour='dim' isSmall />
+          <Icon name='clear' colour='dim' isSmall most={GROWTH} />
         </Pressable>
       )}
     </View>

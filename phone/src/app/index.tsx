@@ -5,7 +5,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { listOf } from '../list'
 import { CANT_SAVE } from '../notes/store'
 import { SIZE, SPACE } from '../theme'
-import { Button } from '../ui/button'
+import { Button, HEADER_GROWTH } from '../ui/button'
 import { Connect } from '../ui/connect'
 import { Icon } from '../ui/icon'
 import { NoteList, NothingOpen } from '../ui/note-list'
@@ -116,10 +116,10 @@ export default function Home() {
             : () => (
                 <View style={styles.actions}>
                   <Pressable accessibilityRole='button' accessibilityLabel='Hub' onPress={() => router.navigate('/hub')} style={styles.action}>
-                    <Icon name='hub' />
+                    <Icon name='hub' most={HEADER_GROWTH} />
                   </Pressable>
                   <Pressable accessibilityRole='button' accessibilityLabel='Search' onPress={() => router.navigate('/search')} style={styles.action}>
-                    <Icon name='search' />
+                    <Icon name='search' most={HEADER_GROWTH} />
                   </Pressable>
                 </View>
               ),
