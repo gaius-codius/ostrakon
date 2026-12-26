@@ -70,9 +70,9 @@ case "${1:-}" in
     { CI=1 node_modules/.bin/expo prebuild --platform android --clean --no-install &&
       (cd android && nice -n 15 ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --max-workers=6 --no-daemon --console=plain); } \
       >"$OUT/build.log" 2>&1 || die "the build failed; see $OUT/build.log"
-    adb install -r android/app/build/outputs/apk/release/app-release.apk >/dev/null
+    adb install -r android/app/build/outputs/apk/release/app-release.apk >>"$OUT/build.log" 2>&1 || die "it built but didn't install; see $OUT/build.log"
     adb logcat -c
-    adb shell am start -n "$APP/.MainActivity" >/dev/null
+    adb shell am start -W -n "$APP/.MainActivity" >>"$OUT/build.log" 2>&1 || die "it's installed but didn't open; see $OUT/build.log"
     echo "installed and opened $APP"
     ;;
   ui)
@@ -115,5 +115,5 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
     adb emu kill >/dev/null 2>&1 || true
     rm -f "$OUT/metro.pid" "$OUT/emulator.pid"
     ;;
-  *) sed -n '2,12p' dev.sh | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,11p' dev.sh | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

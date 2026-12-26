@@ -52,6 +52,7 @@ A build runs without Expo Go or a computer beside it. It takes `https://` hubs o
 **For the emulator**, on this computer:
 
 ```sh
+(cd phone && bun install)
 phone/dev.sh up
 phone/dev.sh build
 ```
@@ -74,7 +75,7 @@ xcrun devicectl list devices
 ```sh
 cd phone
 bun install
-bunx expo prebuild --platform ios --clean
+CI=1 bunx expo prebuild --platform ios --clean
 xcodebuild -workspace ios/Ostrakon.xcworkspace -scheme Ostrakon -configuration Release \
   -destination 'id=<identifier>' -derivedDataPath .expo/ios-build \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
@@ -82,7 +83,7 @@ xcodebuild -workspace ios/Ostrakon.xcworkspace -scheme Ostrakon -configuration R
 xcrun devicectl device install app --device <identifier> .expo/ios-build/Build/Products/Release-iphoneos/Ostrakon.app
 ```
 
-The first build takes about 20 minutes and uses about 5 GB.
+The first build takes about 20 minutes and uses about 5 GB. If the phone won't open the app, trust your account in Settings under General, VPN & Device Management.
 
 - **"User interaction is not allowed"**: run it in the Mac's own Terminal, not over SSH. Signing needs your unlocked keychain.
 - **"Revoke certificate"**: this Mac has lost the key for its old certificate. Make a new one in Xcode's account settings, under Manage Certificates.
