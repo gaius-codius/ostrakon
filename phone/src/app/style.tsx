@@ -8,6 +8,7 @@ import { ActionBar } from '../ui/action-bar'
 import { Button, HeaderButton } from '../ui/button'
 import { ICON, Icon, type IconName } from '../ui/icon'
 import { Dot, Group, NoteRow, RefusedNote, StatusLine } from '../ui/notes'
+import { SearchField } from '../ui/search-field'
 import { SwipeRow } from '../ui/swipe-row'
 import { Txt } from '../ui/text'
 import { useToast } from '../ui/toast'
@@ -59,15 +60,6 @@ export default function StylePage() {
   return (
     <View style={styles.screen}>
       <Stack.Screen options={{ title: 'Style' }} />
-      <Stack.SearchBar
-        placeholder='Search'
-        placement='integratedButton'
-        allowToolbarIntegration={false}
-        headerIconColor={colour.text}
-        hintTextColor={colour.dim}
-        textColor={colour.text}
-        onChangeText={nothing}
-      />
       <WritingBar places={PLACES} last={last} saved='here' onSave={onSave}>
         <ScrollView contentInsetAdjustmentBehavior='automatic' style={styles.screen} contentContainerStyle={styles.page}>
           {written.length > 0 && (
@@ -108,6 +100,9 @@ export default function StylePage() {
             <Group project={null} name='unfiled'>
               <NoteRow isFirst text='the pairing page needs a clearer error' age='4d' by='phone' onPress={nothing} />
             </Group>
+          </Section>
+          <Section name='Search'>
+            <SearchField label='Search notes' value='' onChangeText={nothing} />
           </Section>
           <Section name='Buttons'>
             <Button kind='primary' label='Scan code' onPress={nothing} />

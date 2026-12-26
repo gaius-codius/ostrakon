@@ -52,8 +52,6 @@ type Props = {
   warning?: string
   // Where the note just saved has got to: only here (no hub yet), waiting, at the hub, or refused.
   saved: Saved | null
-  // Out of the way while the list is searched, with its draft kept. The list still ends above the keyboard.
-  isAside?: boolean
   // Null once the note is kept on the phone. Otherwise why not, and it stays in the field.
   onSave: (text: string, project: string | null) => string | null
   children: ReactNode
@@ -72,7 +70,7 @@ const SAVED = {
 // tap on the field opens it above the keyboard with the projects and Save. It stays open after a
 // save, for the next note, and closes with the keyboard; what was typed is kept. The list goes
 // inside it, to be dimmed meanwhile, and toasts show over both.
-export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = false, warning = '', saved, isAside = false, onSave, children }: Props) => {
+export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = false, warning = '', saved, onSave, children }: Props) => {
   const { colour } = useTheme()
   const { bottom } = useSafeAreaInsets()
   const { height, fontScale } = useWindowDimensions()
@@ -175,7 +173,7 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
     <View style={styles.screen}>
       <View style={styles.screen}>
         {children}
-        {isWriting && !isAside && (
+        {isWriting && (
           <Pressable
             accessibilityRole='button'
             accessibilityLabel='Close, keeping the draft'
@@ -195,17 +193,16 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
             borderTopColor: isWriting ? colour.bg : colour.line,
             paddingBottom: cover > 0 ? cover + SPACE.s : Math.max(bottom, SPACE.m),
           },
-          isAside && [styles.aside, { paddingBottom: Math.max(bottom, cover) }],
         ]}
       >
-        {!isAside && !isWriting && warning !== '' && (
+        {!isWriting && warning !== '' && (
           <View style={styles.warning}>
             <Txt type='meta' colour='errorText'>
               {warning}
             </Txt>
           </View>
         )}
-        <View style={[styles.card, { backgroundColor: colour.surface, borderColor: isWriting ? colour.accent : colour.line }, isAside && styles.gone]}>
+        <View style={[styles.card, { backgroundColor: colour.surface, borderColor: isWriting ? colour.accent : colour.line }]}>
           <View style={styles.top}>
             <TextInput
               ref={field}
@@ -298,8 +295,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   scrim: { opacity: 0.65 },
   bar: { paddingHorizontal: SPACE.s, paddingTop: SPACE.s, borderTopWidth: StyleSheet.hairlineWidth },
-  aside: { paddingTop: 0, borderTopWidth: 0 },
-  gone: { display: 'none' },
   warning: { paddingHorizontal: SPACE.s, paddingBottom: SPACE.s },
   card: { borderRadius: RADIUS.card, borderWidth: 1 },
   top: { flexDirection: 'row', alignItems: 'center', paddingRight: SPACE.xs },

@@ -7,6 +7,7 @@ import { useTheme } from './use-theme'
 // Apple's symbol on iPhone, Google's on Android. Each icon the app uses is named once, here.
 export const ICON = {
   archive: { ios: 'archivebox', android: 'archive' },
+  clear: { ios: 'xmark.circle.fill', android: 'cancel' },
   copy: { ios: 'doc.on.doc', android: 'content_copy' },
   down: { ios: 'chevron.down', android: 'keyboard_arrow_down' },
   edit: { ios: 'pencil', android: 'edit' },

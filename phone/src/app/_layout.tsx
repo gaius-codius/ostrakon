@@ -59,7 +59,7 @@ export default function Layout() {
               contentStyle: { backgroundColor: colour.bg },
               headerStyle: { backgroundColor: colour.bg },
               headerTintColor: colour.text,
-              // The search field and its keyboard; the router takes light without it.
+              // The router takes light without it.
               headerUserInterfaceStyle: tone,
               headerShadowVisible: false,
               headerBackButtonDisplayMode: 'minimal',
