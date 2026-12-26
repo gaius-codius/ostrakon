@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Static checks for the mod: validate, names (tools/check-names.sh), design, type-check, tests, turns
-# not waiting on the hub (tools/turn-wait.test.ts), the scratchpad's type-check and tests, the phone
-# app's type-check and tests, the T3 Code panel's type-check and built files, the web app in WebKit (tools/phone), lint (tools/lint.sh). Run from anywhere.
+# not waiting on the hub (tools/turn-wait.test.ts), the phone app's type-check and tests, the T3 Code
+# panel's type-check and built files, the web app in WebKit (tools/phone), lint (tools/lint.sh). Run
+# from anywhere.
 # Type-checking the mod needs .claude-plugin/types/, which the engine writes when it loads
 # the mod (any `claude --plugin-dir plugin` session, e.g. tools/screens/lib.sh start). The hub
 # and the mod's engine-free files are checked without it, as CI does (server/tsconfig.json).
@@ -24,7 +25,6 @@ echo "tsc ok"
 echo "== test"; claude plugin test "$P"
 echo "== turn wait"; bun test "$P/../tools/turn-wait.test.ts"
 echo "== hub test"; (cd "$P/../server" && bun test)
-echo "== scratch"; (cd "$P/../scratch" && bun install --frozen-lockfile >/dev/null && bun run typecheck && bun test)
 echo "== panel"; (cd "$P/../panel" && bun install --frozen-lockfile >/dev/null && bun run typecheck && bun build.ts --check)
 echo "== phone app"; (cd "$P/../phone" && bun install --frozen-lockfile >/dev/null && bun run typecheck && bun run test)
 echo "== phone"; "$P/../tools/phone/run.sh"

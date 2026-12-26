@@ -25,8 +25,6 @@ usage: ostrakon <command>
                  --selection  save the text highlighted on the desktop
   jot [--project|-p <name>] -
                save what comes in on stdin: cmd | ostrakon jot -
-  scratch      open the scratch page: a plain-text page in the terminal (ctrl+g keys,
-               ctrl+s send as a note, ctrl+q quit; it saves as you type). Needs Linux or macOS
   mcp          give another coding agent (Codex) the jot, notes and archive tools, over MCP on
                stdin and stdout; the agent starts it (README)
   t3           the notes panel in T3 Code: a T3 action runs this in a thread (README)
@@ -68,24 +66,15 @@ load_env() {
   done
 }
 
-# The scratchpad's packages (scratch/package.json): installed the first time it runs, and again when
-# an update changes scratch/bun.lock. node_modules/.ostrakon-lock is the lock they were installed from.
-scratch_packages() {
-  local dir=$ROOT/scratch
-  cmp -s "$dir/bun.lock" "$dir/node_modules/.ostrakon-lock" && return 0
-  # Before installing: an older Bun may not read the lock, and would fail with the wrong reason.
-  local have min=1.4.0  # scratch/platform.ts MIN_BUN
-  have=$(bun --version)
-  if [ "$(printf '%s\n' "$min" "$have" | sort -V | head -n 1)" != "$min" ]; then
-    echo "ostrakon: the scratchpad isn't available on this platform: it needs Bun $min or newer, and this is $have" >&2
-    exit 1
-  fi
-  echo "ostrakon: installing the scratchpad's packages (once)" >&2
-  if ! (cd "$dir" && bun install --frozen-lockfile --production --silent) >&2; then
-    echo "ostrakon: couldn't install the scratchpad's packages; to try again: cd $dir && bun install --frozen-lockfile --production" >&2
-    exit 1
-  fi
-  cp "$dir/bun.lock" "$dir/node_modules/.ostrakon-lock"
+# `ostrakon scratch`, the terminal scratchpad, was removed. For one release it says so and names the page
+# someone may have left there: $OSTRAKON_SCRATCH_DIR, else under an absolute $XDG_DATA_HOME, else ~/.local/share.
+scratch_gone() {
+  local data=$HOME/.local/share dir
+  [[ ${XDG_DATA_HOME:-} == /* ]] && data=$XDG_DATA_HOME
+  dir=${OSTRAKON_SCRATCH_DIR:-$data/ostrakon/scratch}
+  echo "ostrakon: ostrakon scratch was removed. To save a note from the terminal: ostrakon jot <text>" >&2
+  if [ -e "$dir/scratch.md" ]; then echo "Your page is still there, for any editor: $dir/scratch.md" >&2; fi
+  exit 1
 }
 
 # --config=/dev/null: Bun would load a bunfig.toml from the folder you're in, and its preload would run
@@ -113,7 +102,7 @@ case ${1:-help} in
     # --no-env-file: Bun would read a .env in the folder you're in, and its OSTRAKON_HUB_URL would
     # send the note to that hub.
     need_bun; exec bun --no-env-file --config=/dev/null "$ROOT/server/jot.ts" jot "$@" ;;
-  scratch) shift; need_bun; scratch_packages; exec bun --no-env-file --config=/dev/null "$ROOT/scratch/main.ts" "$@" ;;
+  scratch) scratch_gone ;;
   # The hub files issues only with the tokens in $ENV_FILE, never ones your shell exports for
   # your own use (SPEC §9.2 Filing).
   hub) shift; need_bun; unset GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; load_env filing; exec bun --config=/dev/null "$ROOT/server/hub.ts" "$@" ;;

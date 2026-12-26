@@ -12,6 +12,10 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 - In [T3 Code](https://t3.codes), which can't show the pane, `/jot` alone lists this project's open notes with numbers, `;1` sends that note to Claude, and `// text` saves one (README, T3 Code and other agents). `claude -p "/jot"` lists them too.
 - `ostrakon mcp` gives Codex and other coding agents the `jot`, `notes` and `archive` tools Claude has.
 
+### Removed
+
+- `ostrakon scratch`, the terminal scratchpad. Any editor does the job, and `ostrakon jot` still saves notes from the terminal. Your page stays where it was, `~/.local/share/ostrakon/scratch/scratch.md` unless you moved it, and `ostrakon scratch` says where. If you bound a key to it, remove the bind. You can delete the `scratch` folder an update leaves in the checkout.
+
 ### Fixed
 
 - With a hub set, `claude -p` and other headless sessions no longer wait up to 25 seconds before the next turn or before exiting.

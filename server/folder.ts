@@ -1,4 +1,4 @@
-// Which project a folder is, for what runs outside a session: `ostrakon scratch` and `ostrakon mcp`.
+// Which project a folder is, for what runs outside a session: `ostrakon mcp` and `ostrakon t3`.
 
 import type { NoteProject } from '../plugin/types'
 import { basename, folderKey, normalizeRemote } from '../plugin/src/project'
@@ -6,7 +6,7 @@ import { basename, folderKey, normalizeRemote } from '../plugin/src/project'
 const GIT_MS = 2000
 
 // Runs git in `cwd` and answers its trimmed output, or undefined when it fails. git leaves no child
-// behind, so its stdout can be read (scratch/helper.ts says why a clipboard tool's can't); killed after 2 s.
+// behind, so its stdout can be read (wl-copy leaves one that holds its pipes open); killed after 2 s.
 export type Git = (args: string[]) => Promise<string | undefined>
 export const gitIn =
   (cwd: string, env: Record<string, string | undefined>): Git =>
