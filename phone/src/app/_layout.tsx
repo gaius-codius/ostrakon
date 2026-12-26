@@ -2,12 +2,14 @@ import { Stack } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useState } from 'react'
 import { StyleSheet, View } from 'react-native'
+import { GestureHandlerRootView } from 'react-native-gesture-handler'
 
 import { openPhone, type Phone } from '../notes/phone'
 import { NewerDatabase } from '../notes/store'
 import { SPACE } from '../theme'
 import { Button } from '../ui/button'
 import { Txt } from '../ui/text'
+import { ToastProvider } from '../ui/toast'
 import { PhoneProvider } from '../ui/use-phone'
 import { useTheme } from '../ui/use-theme'
 
@@ -46,25 +48,30 @@ export default function Layout() {
   const [opened, setOpened] = useState(open)
   if ('error' in opened) return <NotOpen error={opened.error} onRetry={() => setOpened(open())} />
   return (
-    <PhoneProvider phone={opened.phone}>
-      <StatusBar style='auto' />
-      {/* No large titles: on iOS 27 the app hangs when a list under one scrolls after an accessibility
+    <GestureHandlerRootView style={styles.app}>
+      <PhoneProvider phone={opened.phone}>
+        <ToastProvider>
+          <StatusBar style='auto' />
+          {/* No large titles: on iOS 27 the app hangs when a list under one scrolls after an accessibility
           tool has read the screen. */}
-      <Stack
-        screenOptions={{
-          contentStyle: { backgroundColor: colour.bg },
-          headerStyle: { backgroundColor: colour.bg },
-          headerTintColor: colour.text,
-          // The search field and its keyboard; the router takes light without it.
-          headerUserInterfaceStyle: tone,
-          headerShadowVisible: false,
-          headerBackButtonDisplayMode: 'minimal',
-        }}
-      />
-    </PhoneProvider>
+          <Stack
+            screenOptions={{
+              contentStyle: { backgroundColor: colour.bg },
+              headerStyle: { backgroundColor: colour.bg },
+              headerTintColor: colour.text,
+              // The search field and its keyboard; the router takes light without it.
+              headerUserInterfaceStyle: tone,
+              headerShadowVisible: false,
+              headerBackButtonDisplayMode: 'minimal',
+            }}
+          />
+        </ToastProvider>
+      </PhoneProvider>
+    </GestureHandlerRootView>
   )
 }
 
 const styles = StyleSheet.create({
+  app: { flex: 1 },
   problem: { flex: 1, justifyContent: 'center', padding: SPACE.xl, gap: SPACE.l },
 })

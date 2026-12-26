@@ -417,6 +417,7 @@ export const checkDesign = ({
     ['archivePx', 'ARCHIVE_PX', 1],
     ['flickPxPerS', 'FLICK_PX_PER_MS', 1000],
     ['flickMinPx', 'FLICK_MIN_PX', 1],
+    ['turnPx', 'TURN_PX', 1],
   ]
   for (const [name, constant, scale] of swipe) {
     const web = Number(appConstant(app, constant)) * scale

@@ -37,6 +37,7 @@ const PlaceRow = ({ place, isChosen, onPress }: RowProps) => {
 }
 
 type PlacesProps = {
+  title?: string
   places: readonly Place[]
   chosen: string | null
   // How much of the screen the keyboard covers (Android only: iPhone's sheet makes its own room).
@@ -46,7 +47,15 @@ type PlacesProps = {
 }
 
 // Every project, with a search, and unfiled. The search has the keyboard as it opens.
-const Places = ({ search, places, chosen, cover, onPick, onClose }: PlacesProps & { search: RefObject<ComponentRef<typeof TextInput> | null> }) => {
+const Places = ({
+  title = 'File under',
+  search,
+  places,
+  chosen,
+  cover,
+  onPick,
+  onClose,
+}: PlacesProps & { search: RefObject<ComponentRef<typeof TextInput> | null> }) => {
   const { colour } = useTheme()
   const { bottom } = useSafeAreaInsets()
   const [query, setQuery] = useState('')
@@ -59,7 +68,7 @@ const Places = ({ search, places, chosen, cover, onPick, onClose }: PlacesProps 
       <View style={styles.bar}>
         <View style={styles.name}>
           <Txt type='title' accessibilityRole='header'>
-            File under
+            {title}
           </Txt>
         </View>
         <Button label='Done' onPress={onClose} />

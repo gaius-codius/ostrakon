@@ -4,6 +4,7 @@ import { Alert, FlatList, Pressable, ScrollView, StyleSheet, View } from 'react-
 
 import { ageOf } from '../../../plugin/src/model'
 import { type Group, listOf } from '../list'
+import { archive } from '../notes/actions'
 import { CANT_SAVE, type Shown } from '../notes/store'
 import { SIZE, SPACE } from '../theme'
 import { Button } from '../ui/button'
@@ -11,7 +12,9 @@ import { Connect } from '../ui/connect'
 import { Icon } from '../ui/icon'
 import { CardPiece, GroupHead, NoteRow, StatusLine } from '../ui/notes'
 import { Refusals } from '../ui/refusals'
+import { SwipeRow } from '../ui/swipe-row'
 import { Txt } from '../ui/text'
+import { useToast } from '../ui/toast'
 import { countOf, useAnnounced } from '../ui/use-connect'
 import { useDraft } from '../ui/use-draft'
 import { useNow } from '../ui/use-now'
@@ -28,11 +31,21 @@ const itemsOf = (groups: readonly Group[]): Item[] =>
     ...group.rows.map((row, i) => ({ id: row.note.id, group, row, isFirst: i === 0, isLast: i === group.rows.length - 1 })),
   ])
 
-type RowProps = { row: Shown; isFirst: boolean; isLast: boolean; age: string; onOpen: (id: string) => void }
+type RowProps = { row: Shown; isFirst: boolean; isLast: boolean; age: string; onOpen: (id: string) => void; onArchive: (id: string) => boolean }
 
-const Row = memo(({ row: { note, isQueued }, isFirst, isLast, age, onOpen }: RowProps) => (
+const Row = memo(({ row: { note, isQueued }, isFirst, isLast, age, onOpen, onArchive }: RowProps) => (
   <CardPiece isFirst={isFirst} isLast={isLast}>
-    <NoteRow isFirst={isFirst} text={note.text} age={age} by={note.by} isQueued={isQueued} onPress={() => onOpen(note.id)} />
+    <SwipeRow onArchive={() => onArchive(note.id)}>
+      <NoteRow
+        isFirst={isFirst}
+        text={note.text}
+        age={age}
+        by={note.by}
+        isQueued={isQueued}
+        onPress={() => onOpen(note.id)}
+        onArchive={() => onArchive(note.id)}
+      />
+    </SwipeRow>
   </CardPiece>
 ))
 
@@ -113,20 +126,31 @@ const NotesList = () => {
   useEffect(() => {
     if (store.edit()) router.navigate('/edit')
   }, [store, router])
+  const { done } = useToast()
+  const putAway = useCallback((id: string) => done(archive(store, id), store.snapshot().notes.get(id)?.note.text), [store, done])
   const open = useCallback((id: string) => router.navigate({ pathname: '/note', params: { id } }), [router])
   const draw = useCallback(
     ({ item: { group, row, isFirst, isLast } }: { item: Item }) =>
       row ? (
-        <Row row={row} isFirst={isFirst} isLast={isLast} age={ageOf(row.note.updated, now)} onOpen={open} />
+        <Row row={row} isFirst={isFirst} isLast={isLast} age={ageOf(row.note.updated, now)} onOpen={open} onArchive={putAway} />
       ) : (
         <View style={isFirst ? styles.headFirst : styles.head}>
           <GroupHead project={group.key} name={group.name} />
         </View>
       ),
-    [now, open],
+    [now, open, putAway],
   )
   return (
-    <View style={styles.screen}>
+    <WritingBar
+      places={list.places}
+      last={list.last}
+      draft={draft}
+      onDraft={keep}
+      warning={isKept ? '' : CANT_SAVE}
+      isOffline={status.isOnline === false}
+      saved={savedId === null ? null : savedTo(savedId)}
+      onSave={save}
+    >
       <FlatList
         data={items}
         keyExtractor={item => item.id}
@@ -137,17 +161,7 @@ const NotesList = () => {
         contentContainerStyle={styles.page}
         style={styles.screen}
       />
-      <WritingBar
-        places={list.places}
-        last={list.last}
-        draft={draft}
-        onDraft={keep}
-        warning={isKept ? '' : CANT_SAVE}
-        isOffline={status.isOnline === false}
-        saved={savedId === null ? null : savedTo(savedId)}
-        onSave={save}
-      />
-    </View>
+    </WritingBar>
   )
 }
 

@@ -1,6 +1,6 @@
 # The phone app
 
-The ostrakon app for iPhone and Android, built with [Expo](https://docs.expo.dev) SDK 58. **In development:** so far it pairs with your hub, shows your open notes, and opens, edits and saves them, also offline. It can't search, archive or move a note yet. The web app the hub serves ([`docs/phone.md`](../docs/phone.md)) is the one to use.
+The ostrakon app for iPhone and Android, built with [Expo](https://docs.expo.dev) SDK 58. **In development:** so far it pairs with your hub, shows your open notes, and opens, edits, archives, moves, copies and saves them and marks them sent, also offline. It can't search yet. The web app the hub serves ([`docs/phone.md`](../docs/phone.md)) is the one to use.
 
 ## Run it on your phone
 

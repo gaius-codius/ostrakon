@@ -4,10 +4,13 @@ import { ScrollView, StyleSheet, View } from 'react-native'
 
 import type { Place } from '../places'
 import { type ColourName, SPACE, TYPE, type TypeName } from '../theme'
+import { ActionBar } from '../ui/action-bar'
 import { Button, HeaderButton } from '../ui/button'
 import { ICON, Icon, type IconName } from '../ui/icon'
 import { Dot, Group, NoteRow, RefusedNote, StatusLine } from '../ui/notes'
+import { SwipeRow } from '../ui/swipe-row'
 import { Txt } from '../ui/text'
+import { useToast } from '../ui/toast'
 import { PALETTE, useTheme } from '../ui/use-theme'
 import { WritingBar } from '../ui/writing-bar'
 
@@ -45,6 +48,7 @@ const Swatch = ({ name, value, border }: { name: string; value: string; border: 
 
 export default function StylePage() {
   const { tone, colour } = useTheme()
+  const { say } = useToast()
   // What the writing bar saves here lasts until the app reloads.
   const [written, setWritten] = useState<Written[]>([])
   const last = written.find(note => note.project !== null)?.project ?? null
@@ -64,92 +68,105 @@ export default function StylePage() {
         textColor={colour.text}
         onChangeText={nothing}
       />
-      <ScrollView contentInsetAdjustmentBehavior='automatic' style={styles.screen} contentContainerStyle={styles.page}>
-        {written.length > 0 && (
-          <Section name='Written here'>
-            {[...new Set(written.map(note => note.project))].map(project => (
-              <Group key={project} project={project} name={PLACES.find(place => place.key === project)?.name ?? 'unfiled'}>
-                {written
-                  .filter(note => note.project === project)
-                  .map((note, i) => (
-                    <NoteRow key={note.id} isFirst={i === 0} text={note.text} age='now' by='you' onPress={nothing} />
-                  ))}
-              </Group>
+      <WritingBar places={PLACES} last={last} saved='here' onSave={onSave}>
+        <ScrollView contentInsetAdjustmentBehavior='automatic' style={styles.screen} contentContainerStyle={styles.page}>
+          {written.length > 0 && (
+            <Section name='Written here'>
+              {[...new Set(written.map(note => note.project))].map(project => (
+                <Group key={project} project={project} name={PLACES.find(place => place.key === project)?.name ?? 'unfiled'}>
+                  {written
+                    .filter(note => note.project === project)
+                    .map((note, i) => (
+                      <NoteRow key={note.id} isFirst={i === 0} text={note.text} age='now' by='you' onPress={nothing} />
+                    ))}
+                </Group>
+              ))}
+            </Section>
+          )}
+          <Section name='Notes'>
+            <StatusLine text='hub offline · 2 queued' />
+            <RefusedNote
+              text='Full log from the failed deploy, to go through on Monday: step 1 of 48, pulling the base image'
+              reason='too long: a note holds at most 64 KB'
+              onEdit={nothing}
+              onRetry={nothing}
+              onDiscard={nothing}
+            />
+            <Group project='github.com/example/cc' name='cc'>
+              <SwipeRow onArchive={() => false}>
+                <NoteRow isFirst text='check why the cache test is flaky on CI' age='12m' by='you' isQueued onPress={nothing} />
+              </SwipeRow>
+              <NoteRow text='rename register.tsx helpers once the API settles' age='3h' by='you' onPress={nothing} />
+              <NoteRow
+                text='Login handler swallows the 401 from refresh, worth a look after this task. The retry wrapper catches it, logs nothing and returns the old session, so the page looks signed in until the next click.'
+                age='1d'
+                by='claude'
+                onPress={nothing}
+              />
+            </Group>
+            <Group project={null} name='unfiled'>
+              <NoteRow isFirst text='the pairing page needs a clearer error' age='4d' by='phone' onPress={nothing} />
+            </Group>
+          </Section>
+          <Section name='Buttons'>
+            <Button kind='primary' label='Scan code' onPress={nothing} />
+            <Button kind='primary' label='Save' isDisabled onPress={nothing} />
+            <View style={styles.wrap}>
+              <Button label='Edit' icon='edit' onPress={nothing} />
+              <Button label='Retry' onPress={nothing} />
+              <Button label='Retry' isDisabled onPress={nothing} />
+            </View>
+            <View style={styles.wrap}>
+              <HeaderButton label='Cancel' onPress={nothing} />
+              <HeaderButton label='Save' isStrong onPress={nothing} />
+              <HeaderButton label='Save' isStrong isDisabled onPress={nothing} />
+            </View>
+          </Section>
+          <Section name='Actions'>
+            <ActionBar
+              actions={[
+                { icon: 'archive', label: 'Archive', onPress: nothing },
+                { icon: 'move', label: 'Move', onPress: nothing },
+                { icon: 'sent', label: 'Mark sent', onPress: nothing },
+                { icon: 'copy', label: 'Copy', onPress: () => say('Copied') },
+              ]}
+            />
+          </Section>
+          <Section name='Text'>
+            {(Object.keys(TYPE) as TypeName[]).map(name => (
+              <Txt key={name} type={name}>{`${name} ${TYPE[name].fontSize}`}</Txt>
             ))}
           </Section>
-        )}
-        <Section name='Notes'>
-          <StatusLine text='hub offline · 2 queued' />
-          <RefusedNote
-            text='Full log from the failed deploy, to go through on Monday: step 1 of 48, pulling the base image'
-            reason='too long: a note holds at most 64 KB'
-            onEdit={nothing}
-            onRetry={nothing}
-            onDiscard={nothing}
-          />
-          <Group project='github.com/example/cc' name='cc'>
-            <NoteRow isFirst text='check why the cache test is flaky on CI' age='12m' by='you' isQueued onPress={nothing} />
-            <NoteRow text='rename register.tsx helpers once the API settles' age='3h' by='you' onPress={nothing} />
-            <NoteRow
-              text='Login handler swallows the 401 from refresh, worth a look after this task. The retry wrapper catches it, logs nothing and returns the old session, so the page looks signed in until the next click.'
-              age='1d'
-              by='claude'
-              onPress={nothing}
-            />
-          </Group>
-          <Group project={null} name='unfiled'>
-            <NoteRow isFirst text='the pairing page needs a clearer error' age='4d' by='phone' onPress={nothing} />
-          </Group>
-        </Section>
-        <Section name='Buttons'>
-          <Button kind='primary' label='Scan code' onPress={nothing} />
-          <Button kind='primary' label='Save' isDisabled onPress={nothing} />
-          <View style={styles.wrap}>
-            <Button label='Edit' icon='edit' onPress={nothing} />
-            <Button label='Retry' onPress={nothing} />
-            <Button label='Retry' isDisabled onPress={nothing} />
-          </View>
-          <View style={styles.wrap}>
-            <HeaderButton label='Cancel' onPress={nothing} />
-            <HeaderButton label='Save' isStrong onPress={nothing} />
-            <HeaderButton label='Save' isStrong isDisabled onPress={nothing} />
-          </View>
-        </Section>
-        <Section name='Text'>
-          {(Object.keys(TYPE) as TypeName[]).map(name => (
-            <Txt key={name} type={name}>{`${name} ${TYPE[name].fontSize}`}</Txt>
-          ))}
-        </Section>
-        <Section name={`Colours, ${tone}`}>
-          <View style={styles.wrap}>
-            {(Object.keys(colour) as ColourName[]).map(name => (
-              <Swatch key={name} name={name} value={colour[name]} border={colour.line} />
-            ))}
-          </View>
-        </Section>
-        <Section name='Projects'>
-          <View style={styles.wrap}>
-            {PALETTE.map(item => (
-              <Swatch key={item.name} name={item.name} value={item[tone]} border={colour.line} />
-            ))}
-            <View style={styles.swatch}>
-              <Dot project={null} />
-              <Txt type='meta'>unfiled</Txt>
+          <Section name={`Colours, ${tone}`}>
+            <View style={styles.wrap}>
+              {(Object.keys(colour) as ColourName[]).map(name => (
+                <Swatch key={name} name={name} value={colour[name]} border={colour.line} />
+              ))}
             </View>
-          </View>
-        </Section>
-        <Section name='Icons'>
-          <View style={styles.wrap}>
-            {(Object.keys(ICON) as IconName[]).map(name => (
-              <View key={name} style={styles.swatch}>
-                <Icon name={name} />
-                <Txt type='meta'>{name}</Txt>
+          </Section>
+          <Section name='Projects'>
+            <View style={styles.wrap}>
+              {PALETTE.map(item => (
+                <Swatch key={item.name} name={item.name} value={item[tone]} border={colour.line} />
+              ))}
+              <View style={styles.swatch}>
+                <Dot project={null} />
+                <Txt type='meta'>unfiled</Txt>
               </View>
-            ))}
-          </View>
-        </Section>
-      </ScrollView>
-      <WritingBar places={PLACES} last={last} saved='here' onSave={onSave} />
+            </View>
+          </Section>
+          <Section name='Icons'>
+            <View style={styles.wrap}>
+              {(Object.keys(ICON) as IconName[]).map(name => (
+                <View key={name} style={styles.swatch}>
+                  <Icon name={name} />
+                  <Txt type='meta'>{name}</Txt>
+                </View>
+              ))}
+            </View>
+          </Section>
+        </ScrollView>
+      </WritingBar>
     </View>
   )
 }
