@@ -34,6 +34,7 @@ describe('what a search finds', () => {
   test("every open note of a project with the words in its name, and unfiled's", () => {
     expect(found('cc')).toEqual([['cc', 'check the Cache test', 'rename the helpers']])
     expect(found('unfiled')).toEqual([['unfiled', 'loose cache']])
+    expect(found('helpers cc')).toEqual([['cc', 'rename the helpers']])
   })
 
   test('everything open while nothing is typed, and nothing when nothing matches', () => {
@@ -61,10 +62,18 @@ describe('how a match is shown', () => {
   test('letters that get longer in lower case don’t move the marks', () => {
     expect(drawn('İİİ cache İ', 'cache')).toBe('İİİ [cache] İ')
     expect(drawn('😀İ cache', 'cache')).toBe('😀İ [cache]')
+    expect(drawn('İstanbul', 'i')).toBe('[İ]stanbul')
+    expect(drawn('ab İ', 'b i')).toBe('a[b İ]')
   })
 
   test('a match far into the text is shown from just before it', () => {
     expect(drawn(`${'word '.repeat(40)}then the cache broke`, 'cache')).toBe('…word word then the [cache] broke')
+  })
+
+  test('in larger text, sooner', () => {
+    const text = `${'word '.repeat(8)}then cache`
+    expect(piecesOf(text, 'cache').map(piece => piece.text)).toEqual([`${'word '.repeat(8)}then `, 'cache'])
+    expect(piecesOf(text, 'cache', 3)[0]).toEqual({ text: '…', isHit: false })
   })
 
   test('a match on a later line is shown from the start of its line', () => {

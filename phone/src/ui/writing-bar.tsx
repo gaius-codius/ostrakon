@@ -175,7 +175,7 @@ export const WritingBar = ({ places, last, draft = null, onDraft, isOffline = fa
     <View style={styles.screen}>
       <View style={styles.screen}>
         {children}
-        {isWriting && (
+        {isWriting && !isAside && (
           <Pressable
             accessibilityRole='button'
             accessibilityLabel='Close, keeping the draft'

@@ -1,5 +1,5 @@
 import { type ReactNode, useRef } from 'react'
-import { Platform, Pressable, StyleSheet, View } from 'react-native'
+import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native'
 
 import type { NoteBy, NoteStatus } from '../../../plugin/types'
 import { piecesOf } from '../search'
@@ -94,7 +94,8 @@ export const NoteRow = ({ text, age, by, isQueued = false, isFirst = false, word
   const down = useRef<{ x: number; y: number } | null>(null)
   // In a list, that it's queued says more than how old it is.
   const when = isQueued ? '' : age
-  const pieces = words === '' ? null : piecesOf(text, words)
+  const { fontScale } = useWindowDimensions()
+  const pieces = words === '' ? null : piecesOf(text, words, fontScale)
   const drawn = pieces ? pieces.map(piece => piece.text).join('') : text
   const said = drawn.length > READ_MOST ? `${drawn.slice(0, READ_MOST).replace(/\s+\S*$/, '')}…` : drawn
   const label = [said, ...fromOf({ by, when, isQueued })].join(', ')

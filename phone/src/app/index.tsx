@@ -1,7 +1,7 @@
 import { Stack, useFocusEffect, useRouter } from 'expo-router'
 import { useHeaderHeight } from 'expo-router/react-navigation'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, BackHandler, FlatList, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { AccessibilityInfo, Alert, BackHandler, FlatList, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import type { SearchBarCommands } from 'react-native-screens'
 
 import { ageOf } from '../../../plugin/src/model'
@@ -67,7 +67,6 @@ const Above = () => {
       Alert.alert('Not saved', CANT_SAVE)
     }
   }
-  useAnnounced(state.isWrong ? state.text : '')
   return (
     <View style={styles.above}>
       {damage && (
@@ -107,25 +106,25 @@ const Found = ({ typed, groups }: { typed: string; groups: readonly Group[] }) =
   const { link, hasAll } = useHub()
   const count = groups.reduce((sum, group) => sum + group.rows.length, 0)
   const projects = `${groups.length} project${groups.length === 1 ? '' : 's'}`
-  const text = count > 0 ? `${countOf(count)} in ${projects}` : typed.trim() === '' ? '' : `No open notes match “${typed.trim()}”`
-  const [rested, setRested] = useState('')
+  // There may be a match among notes that haven't come yet, or nothing open at all.
+  const isEmpty = count === 0 && (typed.trim() === '' || (link.kind !== 'none' && !hasAll))
+  const text = isEmpty ? '' : count > 0 ? `${countOf(count)} in ${projects}` : `No open notes match “${typed.trim()}”`
   useEffect(() => {
-    const timer = setTimeout(() => setRested(text), 1000)
+    if (text === '') return
+    const timer = setTimeout(() => AccessibilityInfo.announceForAccessibility(text), 1000)
     return () => clearTimeout(timer)
   }, [text])
-  useAnnounced(rested)
-  // There may be a match among notes that haven't come yet, or nothing open at all.
-  if (text === '' || (count === 0 && link.kind !== 'none' && !hasAll)) return <Empty />
+  if (isEmpty) return <Empty />
   if (count > 0)
     return (
       <View style={styles.count}>
-        <Txt type='meta' colour='dim' accessibilityLiveRegion='polite'>
+        <Txt type='meta' colour='dim'>
           {text}
         </Txt>
       </View>
     )
   return (
-    <View style={styles.empty} accessible accessibilityLiveRegion='polite'>
+    <View style={styles.empty} accessible>
       <Txt type='label'>{text}</Txt>
       <Txt colour='dim'>Archived and sent notes aren't searched.</Txt>
     </View>
@@ -137,14 +136,16 @@ const NotesList = () => {
   const { colour } = useTheme()
   const { store } = usePhone()
   const { notes, refused } = useNotes()
-  const { link, status } = useHub()
+  const { link, status, state } = useHub()
+  // Not in `Above`, which comes back after each search.
+  useAnnounced(state.isWrong ? state.text : '')
   const now = useNow()
   const list = useMemo(() => listOf(notes), [notes])
   // What's typed in the search field, or null while there's no search.
   const [typed, setTyped] = useState<string | null>(null)
   // The list may fall behind the typing, and then skips to the latest.
   const asked = useDeferredValue(typed ?? '')
-  const words = wordsOf(asked)
+  const words = typed === null ? '' : wordsOf(asked)
   const groups = useMemo(() => matching(list.groups, words), [list, words])
   const items = useMemo(() => itemsOf(groups), [groups])
   const rows = useRef<FlatList<Item>>(null)
@@ -211,6 +212,7 @@ const NotesList = () => {
         placeholder='Search'
         placement='integratedButton'
         allowToolbarIntegration={false}
+        hideWhenScrolling={false}
         autoCapitalize='none'
         headerIconColor={colour.text}
         hintTextColor={colour.dim}
