@@ -289,11 +289,21 @@ A Slack bot, a script or another machine can post to the hub's `/api/jot` with a
 
 [T3 Code](https://t3.codes) can't show the pane, so ostrakon has a panel for its built-in browser. It works in Claude and Codex threads, in the desktop app.
 
-```sh
-ostrakon t3 --setup
-```
+To set it up, once:
 
-This starts the panel's server and prints what to put in T3 Code under Settings → Projects → **Default actions**. Turn on **Open preview automatically when this action runs** and leave the other switches off: run on worktree creation, the action can open the panel on the wrong thread. Then, in a thread, run the action: your notes open beside it.
+1. On the computer your T3 Code threads run on, start the panel and print its settings:
+
+   ```sh
+   ostrakon t3 --setup
+   ```
+
+2. In T3 Code, go to Settings → Projects → **Default actions** → **Add action**, and fill in the name, command and preview URL it printed. Pick a shortcut too, such as `alt+n`.
+3. Turn on **Open preview automatically when this action runs**. Leave the other switches off: run on worktree creation, the action can open the panel on the wrong thread.
+4. Open a thread and press the shortcut. Your notes open beside it.
+
+If T3 Code on your laptop connects to another computer, the threads run on that other computer: do step 1 there. You don't need a [hub](#the-hub-and-the-phone-app-optional).
+
+Using it:
 
 - **The `↵` icon, or `t`,** puts a note in the message box. Nothing is sent until you send it.
 - **Several notes:** pick them with the circles or `v`, then **Put in message** or `b`.
@@ -311,12 +321,13 @@ To reach the panel from the message box:
 
 Inside it, the keys are the pane's: `j` `k` move, `⏎` reads the whole note, `t` puts it in the message, `e` edits, `d` archives, `u` undoes, `f` searches, `n` writes a new one. `i` lists them all. It doesn't have send (`s`), move (`m`), history (`h`) or file as an issue (`o`).
 
-- **T3 Code on another computer**, connected to this one: run `ostrakon t3 --setup` on this one, where your notes and threads are. T3 Code asks before each note goes in the message: choose **Open**. Between two Linux computers, or two Macs, ostrakon can't tell them apart, and the note goes to the T3 Code on this one.
-- **"This site can't be reached"** means the panel's server isn't running. Run `ostrakon t3 --setup` where your notes are, then run the action again.
+- **From another computer,** T3 Code asks before each note goes in the message: choose **Open**. Between two Linux computers, or two Macs, ostrakon can't tell them apart, and the note goes to the T3 Code on the computer the threads run on.
+- **"This site can't be reached"** means the panel isn't running. Run `ostrakon t3 --setup` on the computer your threads run on, then press the shortcut again.
+- **"This address has no key, or an old one"** means the action's preview URL is from another computer, or out of date. Each computer has its own key. Run `ostrakon t3 --setup` on the computer your threads run on, and put the whole URL it prints in the action, with the part after `#`.
 - **A new tab carries on from the last one** in that thread: a half-written note, picks and an open edit are still there.
 - **"ostrakon isn't running"** each time you run the action means T3 Code can't find the command. Check that `~/.local/bin` is on your `PATH`, then restart T3 Code.
-- **The address holds a key to your notes** on this machine. Don't put it in a file you share, such as `t3.json`.
-- **It works on this machine's notes** and doesn't sync them itself. An open Claude Code session or the [background sync](#sync-with-no-session-running) does.
+- **The preview URL holds a key to your notes** on the computer the threads run on. Don't put it in a file you share, such as `t3.json`.
+- **It shows the notes on the computer the threads run on,** and doesn't sync them itself. An open Claude Code session or the [background sync](#sync-with-no-session-running) there does.
 - **The port** is 47913. Set `OSTRAKON_PANEL_PORT` to change it, and run `--setup` again.
 
 ### Typed shortcuts in T3 Code
