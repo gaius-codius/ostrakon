@@ -1,6 +1,6 @@
 # Ostrakon design system
 
-Version: 6.12.0
+Version: 6.13.0
 
 What the terminal mod (the pane, the band and the prompt hint, in `plugin/`), the phone's web app (`server/public/`) and the phone app (`phone/`, §10) must agree on: colour roles, the project palette, the phone's tokens, symbols, fixed copy, motion and the accessibility bar. [`SPEC.md`](SPEC.md) describes behaviour and points here for these values instead of repeating them. The code holds the values: `plugin/src/ui/look.ts` for the terminal, `style.css`, `app.js` and `index.html` for the web app, `phone/src/theme.ts` for the phone app. Where a section says "the phone", it means the web app; §10 says what the phone app does.
 
@@ -406,11 +406,16 @@ Everything else is the same on both. Search is a button at the top of both, sinc
 
 ## 11. Not covered
 
-Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing is in `look.ts` `WIDTH` and the renders (`tools/screens`); the phone's in `style.css`.
+Keys, layout and behaviour are in [`SPEC.md`](SPEC.md). The terminal's spacing is in `look.ts` `WIDTH` and the renders (`tools/screens`); the phone's in `style.css`; the T3 Code panel's in `panel/src/panel.css`, whose tokens the checker holds to `style.css`.
 
 ## 12. Changelog
 
 Newest first. Each entry is a heading `### <version> — <YYYY-MM-DD>`, then one or more `- Change:` lines and one or more `- Why:` lines. The newest entry ends with `Fingerprint: <hash>` of the design values in the code (`bun tools/check-design.ts --fingerprint` prints it). Versions: major when a meaning changes or something goes (a glyph means something else, a colour role moves); minor when something is added; patch for a value tweak or a doc fix. Entries are never removed.
+
+### 6.13.0 — 2026-12-26
+- Change: A third web surface, the notes panel in T3 Code (`panel/`), with the web app's tokens, fonts and symbols. It's made for a mouse and a keyboard beside a thread, so its controls are 2rem to 2.5rem high rather than 44px, and its page gutter is 1rem.
+- Why: T3 Code can't draw the pane, and the phone's layout spends too much of a side panel on touch targets.
+Fingerprint: 3710aad1d01b
 
 ### 6.12.0 — 2026-12-26
 - Change: The phone app searches the open notes. §10 gains the search page and how a match is marked, with the web app's `--fresh`. The search field is ours, no longer the phone's.

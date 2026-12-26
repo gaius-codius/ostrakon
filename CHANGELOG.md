@@ -6,6 +6,12 @@ Add to **Unreleased** as you go; `tools/release.sh` turns it into the next versi
 
 ## [Unreleased]
 
+### Added
+
+- A notes panel for [T3 Code](https://t3.codes)'s built-in browser: see your notes beside the thread, and put them in the message box with a click or the pane's keys. `ostrakon t3 --setup` says how to add it (README, Notes panel in T3 Code).
+- In [T3 Code](https://t3.codes), which can't show the pane, `/jot` alone lists this project's open notes with numbers, `;1` sends that note to Claude, and `// text` saves one (README, T3 Code and other agents). `claude -p "/jot"` lists them too.
+- `ostrakon mcp` gives Codex and other coding agents the `jot`, `notes` and `archive` tools Claude has.
+
 ### Fixed
 
 - With a hub set, `claude -p` and other headless sessions no longer wait up to 25 seconds before the next turn or before exiting.

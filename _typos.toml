@@ -1,7 +1,7 @@
 # The spell checker (typos), run by tools/lint.sh.
 [files]
-# Third-party files, kept as their authors ship them.
-extend-exclude = ["server/public/vendor/", "server/public/fonts/"]
+# Third-party files, kept as their authors ship them, and what panel/build.ts writes.
+extend-exclude = ["server/public/vendor/", "server/public/fonts/", "panel/dist/"]
 
 [default]
 # A word cut short with an ellipsis is sample UI text (a truncated chip), not a typo; a design
