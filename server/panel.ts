@@ -82,6 +82,12 @@ const openLink = async (link: string, env: Env) => {
   if ((await Promise.race([child.exited, Bun.sleep(10_000)])) || child.exitCode) throw new Error(`${command} couldn't open T3 Code`)
 }
 
+// Whether the page is on another computer: T3 Code there, connected to this one, loads it through its
+// own tunnel, so only the system the browser names tells. Two computers with the same system look like one.
+const SYSTEMS: Partial<Record<NodeJS.Platform, RegExp>> = { darwin: /Macintosh/, linux: /Linux/, win32: /Windows/ }
+export const isElsewhere = (agent: string, platform = process.platform) =>
+  Object.values(SYSTEMS).some(system => system.test(agent)) && !(SYSTEMS[platform]?.test(agent) ?? true)
+
 const isWaiting = (note: Note) => !note.deleted && (note.status === 'open' || note.status === 'proposed')
 const STATUSES: NoteStatus[] = ['open', 'proposed', 'sent', 'archived', 'dismissed']
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
@@ -171,7 +177,7 @@ export const createPanel = (home: string, env: Env, key: string, { open = openLi
   }
 
   // The picked notes as one prompt, worded as the pane words them, into the thread's message box.
-  const put = async (at: Thread, ids: unknown[]) => {
+  const put = async (at: Thread, ids: unknown[], agent: string) => {
     const all = await read()
     const picked = ids.flatMap(id => all.filter(note => note.id === id && isWaiting(note)))
     if (picked.length === 0 || picked.length !== ids.length) return json({ error: 'A note is no longer open' }, 409)
@@ -187,6 +193,8 @@ export const createPanel = (home: string, env: Env, key: string, { open = openLi
     const puts = [...each, { text: prompt, ids: picked.map(note => note.id) }]
     const held = parseFills(await io.read(file).catch(() => '')).filter(fill => !puts.some(({ text }) => text === fill.text))
     save(file, [...held, ...puts].slice(-MAX_FILLS))
+    // Opened here, it would fill the message box of this computer's T3 Code.
+    if (isElsewhere(agent)) return json({ link: promptLink(at, prompt) })
     try {
       await open(promptLink(at, prompt), { ...env, ...desktop })
     } catch (error) {
@@ -249,7 +257,7 @@ export const createPanel = (home: string, env: Env, key: string, { open = openLi
       return json({ project: at.project, notes: all.filter(isWaiting), problems: io.view.problems.length })
     }
     if (request.method !== 'POST') return json({ error: 'not found' }, 404)
-    if (path === '/api/put') return put(at, Array.isArray(body.ids) ? body.ids : [])
+    if (path === '/api/put') return put(at, Array.isArray(body.ids) ? body.ids : [], request.headers.get('user-agent') ?? '')
     if (path === '/api/jot') return jot(at, body.text)
     if (path === '/api/change') return change(body)
     return json({ error: 'not found' }, 404)
@@ -363,9 +371,14 @@ const setup = async (home: string, env: Env) => {
   console.log(`In T3 Code: Settings → Projects → Default actions → Add action.
 
   Name         Notes
+  Keybinding   your choice, such as alt+n
   Command      ostrakon t3; exit
   Preview URL  http://127.0.0.1:${portOf(env)}/#${keyOf(home)}
-  Then turn on opening the preview when the action runs, and pick a shortcut if you want one.
+
+  Turn on      Open preview automatically when this action runs
+  Leave off    everything else
+
+Running it on worktree creation can open the panel on the wrong thread.
 
 The address holds the key to your notes on this machine: don't put it in a file you share, such as t3.json.`)
 }
