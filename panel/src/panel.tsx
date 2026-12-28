@@ -38,6 +38,10 @@ const useKept = <T,>(name: string, first: T) => {
   return [value, setValue] as const
 }
 
+// For every thread, and only when it's all projects: this project is where a panel starts, as in the pane (SPEC §4.2).
+const SCOPE = 'ostrakon.scope'
+type Scope = 'project' | 'all'
+
 const Icon = ({ children }: { children: ReactNode }) => (
   <svg
     width='16'
@@ -78,6 +82,7 @@ const KEYS: [string, string][] = [
   ['z', 'fold'],
   ['f ctrl+f', 'search'],
   ['n ctrl+n', 'new note'],
+  ['ctrl+s', 'all projects, or only this one'],
   ['esc', 'back'],
 ]
 
@@ -143,6 +148,7 @@ const Editor = ({ id, note, onSave, onCancel }: { id: string; note: Note; onSave
 
 const Panel = ({ thread, board, refresh }: { thread: string; board: Board; refresh: () => Promise<void> }) => {
   const [query, setQuery] = useState('')
+  const [chosen, setChosen] = useState<Scope | null>(() => (localStorage.getItem(SCOPE) === 'all' ? 'all' : null))
   const [draft, setDraft] = useKept('draft', '')
   const [picks, setPicks] = useKept<string[]>('picks', [])
   const [folded, setFolded] = useKept<string[]>('folded', [])
@@ -163,7 +169,11 @@ const Panel = ({ thread, board, refresh }: { thread: string; board: Board; refre
     for (const note of notes) if (note.project && !projects.has(note.project.key)) projects.set(note.project.key, note.project)
     return { now: Date.now(), current: project, labels: labelsOf([...projects.values()]) }
   }, [notes, project])
-  const lines = useMemo(() => linesOf(ctx, { ...freshPane(), scope: 'all', query, folded }, notes, []), [ctx, query, folded, notes])
+  // An edit still open from before a reload may be of another project's note: it stays on the list.
+  const edited = notes.find(note => note.id === editing)
+  const isElsewhere = edited !== undefined && edited.project?.key !== project.key
+  const scope: Scope = chosen ?? (query.trim() !== '' || isElsewhere ? 'all' : 'project')
+  const lines = useMemo(() => linesOf(ctx, { ...freshPane(), scope, query, folded }, notes, []), [ctx, scope, query, folded, notes])
   const rows = lines.filter((line): line is NoteLine => line.kind === 'note')
   // Headings are selected too, as in the pane, so a folded group can be opened again.
   const stops = lines.filter((line): line is NoteLine | GroupLine => line.kind === 'note' || (line.kind === 'group' && !line.isBare))
@@ -250,6 +260,16 @@ const Panel = ({ thread, board, refresh }: { thread: string; board: Board; refre
     setCursor(`group:${group}`)
     setFolded(folded.includes(group) ? folded.filter(other => other !== group) : [...folded, group])
   }
+  // Not while a note is edited, as in the pane: it could leave the list.
+  const flipScope = () => {
+    if (edited) return
+    const next = scope === 'project' ? 'all' : 'project'
+    setChosen(next)
+    if (next === 'all') localStorage.setItem(SCOPE, next)
+    else localStorage.removeItem(SCOPE)
+    // The first note, when the selected one isn't on the new list.
+    place.current = 1
+  }
   const saveEdit = (note: Note, text: string) =>
     run(async () => {
       if (text !== note.text) await change(thread, note, { text })
@@ -280,7 +300,7 @@ const Panel = ({ thread, board, refresh }: { thread: string; board: Board; refre
     setSheet(false)
     field.current?.focus()
   }
-  const chordOf = (key: string) => (key === 'f' ? toField(search) : key === 'n' ? toField(capture) : undefined)
+  const chordOf = (key: string) => (key === 'f' ? toField(search) : key === 'n' ? toField(capture) : key === 's' ? flipScope : undefined)
   const actOf = (key: string, target: HTMLElement): (() => unknown) | undefined => {
     if (isSheet) return key === 'i' || key === 'Escape' ? () => setSheet(false) : undefined
     // A focused button keeps its own Enter and Space.
@@ -428,6 +448,7 @@ const Panel = ({ thread, board, refresh }: { thread: string; board: Board; refre
     )
   }
 
+  const here = scope === 'project' ? ` in ${project.name}` : ''
   const groups = stops.filter((line): line is GroupLine => line.kind === 'group')
   return (
     <>
@@ -487,7 +508,7 @@ const Panel = ({ thread, board, refresh }: { thread: string; board: Board; refre
         ))}
         {groups.length === 0 && (
           <div className='empty'>
-            <h2>{query.trim() === '' ? 'Nothing open' : `No open notes match “${query.trim()}”`}</h2>
+            <h2>{query.trim() === '' ? `Nothing open${here}` : `No open notes${here} match “${query.trim()}”`}</h2>
             <p>{query.trim() === '' ? 'Write a note above, or send // and a note in a Claude thread.' : 'Archived and sent notes aren’t searched.'}</p>
           </div>
         )}
@@ -516,9 +537,21 @@ const Panel = ({ thread, board, refresh }: { thread: string; board: Board; refre
           </dl>
         </section>
       )}
-      <button type='button' className='keys' aria-expanded={isSheet} onClick={() => setSheet(!isSheet)}>
-        <kbd>i</kbd> {isSheet ? 'close keys' : 'keys'}
-      </button>
+      <nav>
+        <button
+          type='button'
+          disabled={edited !== undefined}
+          onClick={event => {
+            event.currentTarget.blur()
+            flipScope()
+          }}
+        >
+          <kbd>ctrl+s</kbd> {scope === 'project' ? 'all projects' : 'this project'}
+        </button>
+        <button type='button' aria-expanded={isSheet} onClick={() => setSheet(!isSheet)}>
+          <kbd>i</kbd> {isSheet ? 'close keys' : 'keys'}
+        </button>
+      </nav>
       <div className='toasts' role='status'>
         {toast && (
           <div className='toast'>
