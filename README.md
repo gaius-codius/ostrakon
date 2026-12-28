@@ -306,6 +306,7 @@ If T3 Code on your laptop connects to another computer, the threads run on that 
 Using it:
 
 - **The `↵` icon, or `t`,** puts a note in the message box. Nothing is sent until you send it.
+- **This project's notes** show first. `ctrl+s`, or **all projects** at the bottom, shows the rest, and the panel remembers that in every thread. Searching looks in every project, unless you've just switched back to this one.
 - **Several notes:** pick them with the circles or `v`, then **Put in message** or `b`.
 - **Claude threads** mark the notes sent when your message goes out with them. In other threads, press **Mark sent** after putting one in.
 - **A draft already in the message box** stays. T3 Code offers **Replace draft**.
