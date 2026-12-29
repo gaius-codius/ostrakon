@@ -30,6 +30,8 @@ export const DEFAULT_PORT = 47913
 // T3 Code refuses a longer prompt in a link (PROMPT_LINK_MAX_PROMPT_LENGTH).
 export const MAX_PROMPT = 8000
 const CLAIM_MS = 20_000
+// How long another T3 Code app can still take a thread one has taken: short, so its own next action isn't given this one's.
+const SHARE_MS = 5000
 const MAX_THREADS = 200
 const ROOT = join(import.meta.dir, '..')
 const TYPES: Record<string, string> = { js: 'text/javascript', css: 'text/css', html: 'text/html', woff2: 'font/woff2', svg: 'image/svg+xml' }
@@ -125,22 +127,25 @@ export const createPanel = (home: string, env: Env, key: string, { open = openLi
 
   // T3's action has one fixed address, so a page starts without knowing its thread. The action's
   // command says it, just before or after the page loads; pages and threads are matched in order.
-  let unclaimed: { thread: string; at: number }[] = []
-  let waiting: { tab: string; take: (thread: string) => void }[] = []
+  // T3 Code open on two computers opens the tab in both, so they're matched for each app (`client`) apart.
+  let said: { thread: string; at: number; takenBy: Set<string> }[] = []
+  let waiting: { client: string; tab: string; take: (thread: string) => void }[] = []
   // A tab that asks again gets the thread it had: T3 can load the action's address twice.
   const claimed = new Map<string, string>()
-  const register = async (said: Registration) => {
-    const project = await folderProject(said.cwd, gitIn(said.cwd, env))
-    threads.delete(said.thread)
-    threads.set(said.thread, { thread: said.thread, environment: said.environment, project })
+  const register = async ({ thread, environment, cwd, desktop: names }: Registration) => {
+    const project = await folderProject(cwd, gitIn(cwd, env))
+    threads.delete(thread)
+    threads.set(thread, { thread, environment, project })
     for (const old of [...threads.keys()].slice(0, -MAX_THREADS)) threads.delete(old)
     save(threadsFile, [...threads.values()])
-    desktop = Object.fromEntries(DESKTOP.flatMap(name => (typeof said.desktop?.[name] === 'string' ? [[name, said.desktop[name]]] : [])))
-    const next = waiting.shift()
-    if (next) next.take(said.thread)
-    else unclaimed.push({ thread: said.thread, at: Date.now() })
+    desktop = Object.fromEntries(DESKTOP.flatMap(name => (typeof names?.[name] === 'string' ? [[name, names[name]]] : [])))
+    // The first waiting page of each app.
+    const next = waiting.filter((page, i) => waiting.findIndex(other => other.client === page.client) === i)
+    waiting = waiting.filter(page => !next.includes(page))
+    said.push({ thread, at: Date.now(), takenBy: new Set(next.map(page => page.client)) })
+    for (const page of next) page.take(thread)
   }
-  const claim = (tab: string, waitMs: number) =>
+  const claim = (client: string, tab: string, waitMs: number) =>
     new Promise<string | undefined>(resolve => {
       const had = claimed.get(tab)
       if (had !== undefined) return resolve(had)
@@ -151,9 +156,12 @@ export const createPanel = (home: string, env: Env, key: string, { open = openLi
       }
       // The page that asked before this one is gone.
       if (tab !== '') waiting = waiting.filter(other => other.tab !== tab)
-      unclaimed = unclaimed.filter(({ at }) => Date.now() - at < CLAIM_MS)
-      const ready = unclaimed.shift()
-      if (ready) return give(ready.thread)
+      said = said.filter(({ at, takenBy }) => Date.now() - at < (takenBy.size === 0 ? CLAIM_MS : SHARE_MS))
+      const ready = said.find(({ takenBy }) => !takenBy.has(client))
+      if (ready) {
+        ready.takenBy.add(client)
+        return give(ready.thread)
+      }
       const take = (thread: string) => {
         clearTimeout(timer)
         give(thread)
@@ -162,7 +170,7 @@ export const createPanel = (home: string, env: Env, key: string, { open = openLi
         waiting = waiting.filter(other => other.take !== take)
         resolve(undefined)
       }, waitMs)
-      waiting.push({ tab, take })
+      waiting.push({ client, tab, take })
     })
 
   const read = async () => {
@@ -248,7 +256,7 @@ export const createPanel = (home: string, env: Env, key: string, { open = openLi
       return json({ ok: true })
     }
     if (path === '/api/claim' && request.method === 'POST') {
-      const thread = await claim(text(body.tab), Math.min(CLAIM_MS, Number(body.wait) || 0))
+      const thread = await claim(text(body.client), text(body.tab), Math.min(CLAIM_MS, Number(body.wait) || 0))
       return thread === undefined ? json({ error: 'no thread' }, 404) : json({ thread })
     }
     const at = threads.get(text(body.thread) || (new URL(request.url).searchParams.get('thread') ?? ''))

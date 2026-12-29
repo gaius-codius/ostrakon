@@ -41,13 +41,21 @@ const tabOf = () => {
   return tab
 }
 
+// This T3 Code app: another one open on the same thread, on another computer, opens the tab too.
+const CLIENT = 'ostrakon.client'
+const clientOf = () => {
+  const client = localStorage.getItem(CLIENT) ?? crypto.randomUUID()
+  localStorage.setItem(CLIENT, client)
+  return client
+}
+
 // The thread this page is for: in its address once known, else the one whose action just opened it.
 let claimed: Promise<string> | undefined
 const claim = async () => {
   // The action's command may still be starting the server.
   for (const until = Date.now() + 5000; ; await new Promise(done => setTimeout(done, 100)))
     try {
-      return await call<{ thread: string }>('/api/claim', { tab: tabOf(), wait: 10_000 })
+      return await call<{ thread: string }>('/api/claim', { client: clientOf(), tab: tabOf(), wait: 10_000 })
     } catch (error) {
       if (error instanceof Refused || Date.now() > until) throw error
     }

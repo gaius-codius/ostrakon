@@ -113,6 +113,33 @@ test('a page gets the thread its action ran in, whichever comes first', async ()
   expect((await call('/api/claim', { tab: 'b', wait: 0 })).body.thread).toBe('theirs')
 })
 
+test('T3 Code open on two computers opens the tab in both, and each gets the thread', async () => {
+  const { call, register } = setUp()
+  const claim = async (client: string, tab: string, wait = 0) => (await call('/api/claim', { client, tab, wait })).body.thread
+  // Both ask before the command says the thread.
+  const both = [claim('office', 'o1', 2000), claim('mac', 'm1', 2000)]
+  await register('one')
+  expect(await Promise.all(both)).toEqual(['one', 'one'])
+  // One asks before, one after.
+  const first = claim('office', 'o2', 2000)
+  await register('two')
+  expect(await first).toBe('two')
+  expect(await claim('mac', 'm2')).toBe('two')
+  // Two actions in a row: each app's tabs get them in order.
+  await register('three')
+  await register('four')
+  expect(await claim('mac', 'm3')).toBe('three')
+  expect(await claim('office', 'o3')).toBe('three')
+  expect(await claim('office', 'o4')).toBe('four')
+  expect(await claim('mac', 'm4')).toBe('four')
+  // Another tab of the same app isn't this action's.
+  expect(await claim('mac', 'm5', 10)).toBeUndefined()
+  // One waiting tab of an app gets it, not all of them.
+  const waiting = [claim('mac', 'm6', 2000), claim('mac', 'm7', 50)]
+  await register('five')
+  expect(await Promise.all(waiting)).toEqual(['five', undefined])
+})
+
 test('a page still knows its thread after the server restarts', async () => {
   const { call, register, restart } = setUp()
   await register()
